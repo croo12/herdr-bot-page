@@ -2,7 +2,7 @@ use crate::{
     domain::{
         bot::BotId,
         id,
-        prompt::{PendingPrompt, PermissionReview, ReviewDecision},
+        prompt::{PendingPrompt, PermissionReview, PromptKind, ReviewDecision},
     },
     infrastructure::{
         herdr::{Herdr, HerdrAgent, ReviewEvidence, ReviewMessage, ReviewRequest},
@@ -65,7 +65,9 @@ pub(crate) fn dispatch_reviews(
         else {
             continue;
         };
-        if once_key(&prompt).is_none() || prompt.signature != current.signature {
+        if (entry.requested_reviewer().is_none() && once_key(&prompt).is_none())
+            || prompt.signature != current.signature
+        {
             continue;
         }
         let target = requester.bot.id.as_str();
@@ -74,14 +76,33 @@ pub(crate) fn dispatch_reviews(
         }
         let (task, available) = {
             let active = sessions.active.lock().unwrap();
-            let Some(turn) = active.get(target).filter(|turn| turn.chat == chat_id) else {
-                continue;
+            let origin = entry.origin_chat_id().unwrap_or(&chat_id);
+            let task = match active.get(target) {
+                Some(turn) if turn.context.request_chat(&turn.chat) == origin => turn.task.clone(),
+                None if entry.requested_reviewer().is_some() => {
+                    let Some(question) = entry.request_message() else {
+                        continue;
+                    };
+                    store.tx(|repos, _| {
+                        Ok(repos
+                            .transcript
+                            .entry(origin, question)?
+                            .content()
+                            .to_owned())
+                    })?
+                }
+                _ => continue,
             };
             let available = room
                 .bot_ids()
                 .filter(|member| *member != target && !active.contains_key(*member))
+                .filter(|member| {
+                    entry
+                        .requested_reviewer()
+                        .is_none_or(|sender| sender == *member)
+                })
                 .collect::<Vec<_>>();
-            (turn.task.clone(), available)
+            (task, available)
         };
         let peer = store.tx(|repos, _| {
             for candidate in available {
@@ -137,10 +158,21 @@ pub(crate) fn dispatch_reviews(
                 body: &prompt.body,
                 choices: &prompt.options,
             },
+            allow_answer: prompt.kind == PromptKind::Question && !prompt.multi_select,
+            allow_once: prompt.kind == PromptKind::Permission
+                && !prompt.multi_select
+                && once_key(&prompt).is_some(),
         };
         if sessions.herdr.request_review(pane, request).is_err() {
-            entry.mark_reviewer_unavailable();
-            store.tx(|repos, events| repos.update(&chat_id, &entry, events))?;
+            store.tx(|repos, events| {
+                if entry.requested_reviewer().is_some() {
+                    repos.reviews.revoke(&chat_id, entry.seq())?;
+                    entry.clear_pending_review();
+                } else {
+                    entry.mark_reviewer_unavailable();
+                }
+                repos.update(&chat_id, &entry, events)
+            })?;
         }
     }
     Ok(())
@@ -153,8 +185,13 @@ pub(crate) fn has_ticket(store: &Store, ticket: &str) -> Result<bool> {
 pub(crate) struct ReviewedPermission {
     pub bot_id: String,
     pub signature: String,
-    pub once_key: String,
+    pub action: ReviewedAction,
     pub audit: PermissionReview,
+}
+pub(crate) enum ReviewedAction {
+    Option(String),
+    Text(String),
+    Cancel,
 }
 
 pub(crate) struct ReviewReply<'a> {
@@ -199,23 +236,58 @@ pub(crate) fn resolve_reply(
     let prompt = entry
         .reviewable_prompt()
         .ok_or_else(|| anyhow!("prompt_changed: no one-time approval option"))?;
-    let key =
-        once_key(&prompt).ok_or_else(|| anyhow!("prompt_changed: no one-time approval option"))?;
-    match decision {
-        ReviewDecision::Approve | ReviewDecision::Deny => Ok(Some(ReviewedPermission {
-            bot_id: requester.bot.id.as_str().to_owned(),
-            once_key: key.to_owned(),
-            signature: prompt.signature,
-            audit,
-        })),
+    let action = match decision {
+        ReviewDecision::Approve => {
+            anyhow::ensure!(
+                prompt.kind == PromptKind::Permission && !prompt.multi_select,
+                "invalid_answer: expected a single permission"
+            );
+            ReviewedAction::Option(
+                once_key(&prompt)
+                    .ok_or_else(|| anyhow!("invalid_answer: no one-time approval option"))?
+                    .to_owned(),
+            )
+        }
+        ReviewDecision::Deny => ReviewedAction::Cancel,
+        ReviewDecision::Answer => {
+            anyhow::ensure!(
+                prompt.kind == PromptKind::Question && !prompt.multi_select,
+                "invalid_answer: expected a single question"
+            );
+            if prompt.options.iter().any(|option| {
+                option.key == reason && Some(reason) != prompt.free_text_key.as_deref()
+            }) {
+                ReviewedAction::Option(reason.into())
+            } else if prompt.free_text_key.is_some() {
+                ReviewedAction::Text(reason.into())
+            } else {
+                bail!("invalid_answer: choose one of the offered option keys")
+            }
+        }
         ReviewDecision::Human => {
             entry.set_review(&audit);
             store.tx(|repos, events| {
+                if entry.requested_reviewer().is_some() {
+                    return repos.refer_prompt_to_user(
+                        &chat_id,
+                        entry,
+                        &requester.bot.id,
+                        &audit,
+                        &prompt,
+                        events,
+                    );
+                }
                 repos.update(&chat_id, &entry, events)?;
                 repos.append_review_reply(&chat_id, entry.id()?, &audit, events)?;
                 Ok(())
             })?;
-            Ok(None)
+            return Ok(None);
         }
-    }
+    };
+    Ok(Some(ReviewedPermission {
+        bot_id: requester.bot.id.as_str().to_owned(),
+        action,
+        signature: prompt.signature,
+        audit,
+    }))
 }

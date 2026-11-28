@@ -14,6 +14,7 @@ fn main() {
         ("session","list") => println!(r#"{{"sessions":[{{"name":"review-test","running":true}}]}}"#),
         ("agent","list") => println!(r#"{{"result":{{"agents":[{worker},{reviewer}]}}}}"#),
         ("agent","get") => println!(r#"{{"result":{{"agent":{}}}}}"#,if args[2]=="p1" {&worker} else {&reviewer}),
+        ("agent","read") if home.join("worker-question").exists() => println!("Question 1/1 (1 unanswered)\nWhich suite?\n  › 1. Library\n    2. All\n  tab to add notes | enter to submit answer\n  ←/→ to navigate questions | esc to interrupt"),
         ("agent","read") => println!("Would you like to run the following command?\n$ cargo test {}\n› 1. Yes, proceed (y)\n  2. Yes, always allow (p)\n  3. No (esc)\nPress enter to confirm or esc to cancel",fs::read_to_string(&blocked).unwrap()),
         ("agent","prompt") if args[2]=="p1" && args[3].contains("The permission request was denied") => {
             if home.join("reviewer-finishing").exists() {
@@ -34,6 +35,13 @@ fn main() {
             if home.join("delegation-room").exists() {
                 let chat = args[3].split_once("arguments: say ").unwrap().1.split_whitespace().next().unwrap();
                 fs::write(home.join("delegation-target"), chat).unwrap();
+                if args[3].contains("Current request:\nCheck the delegated build\n") {
+                    let cli = home.join("bin").join(format!("herdr-bot{}",env::consts::EXE_SUFFIX));
+                    assert!(std::process::Command::new(cli).env("HERDR_PANE_ID","p1")
+                        .args(["say",chat,"Which build should I check?"]).output().unwrap().status.success());
+                    println!(r#"{{"result":{{"agent":{worker}}}}}"#);
+                    return;
+                }
             }
             fs::write(&blocked,"--lib").unwrap();
             println!(r#"{{"result":{{"agent":{}}}}}"#,worker.replace("idle","blocked"));
@@ -52,21 +60,29 @@ fn main() {
         }
         ("agent","prompt") if args[2]=="p2" => {
             assert_eq!(peer_status,"idle");
+            if let Some((_,args)) = args[3].split_once("arguments: say --reply-to ") {
+                fs::write(home.join("ticket"),args.split_whitespace().next().unwrap()).unwrap();
+                println!(r#"{{"result":{{"agent":{reviewer}}}}}"#);
+                return;
+            }
             if home.join("delegation-room").exists() {
                 let chat = args[3].split_once("arguments: say ").unwrap().1.split_whitespace().next().unwrap();
                 let cli = home.join("bin").join(format!("herdr-bot{}", env::consts::EXE_SUFFIX));
                 let mut command = std::process::Command::new(cli);
                 command.env("HERDR_PANE_ID","p2");
                 let marker = if home.join("delegation-failure").exists() { "delegated-again" } else { "delegated-once" };
-                if fs::read_to_string(home.join("delegation-room")).unwrap() == chat && fs::File::create_new(home.join(marker)).is_ok() {
+                let origin = fs::read_to_string(home.join("delegation-room")).unwrap();
+                if args[3].contains("Current request:\nWhich build should I check?") {
+                    command.args(["say",chat,"Check the library build"]);
+                } else if args[3].contains("Current request:\nVerified the delegated build") {
+                    assert!(args[3].contains(&format!("your own answer with say {origin} ")));
+                    command.args(["say",&origin,"I checked the result. The library build passes."]);
+                } else if origin == chat && fs::File::create_new(home.join(marker)).is_ok() {
                     command.args(["message","worker","Check the delegated build"]);
                 } else {
                     command.args(["pass",chat]);
                 }
                 assert!(command.output().unwrap().status.success());
-            }
-            if let Some((_,args)) = args[3].split_once("arguments: say --reply-to ") {
-                fs::write(home.join("ticket"),args.split_whitespace().next().unwrap()).unwrap();
             }
             println!(r#"{{"result":{{"agent":{reviewer}}}}}"#);
         }

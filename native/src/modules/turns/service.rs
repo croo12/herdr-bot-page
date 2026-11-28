@@ -1,5 +1,5 @@
 use crate::{
-    domain::bot::BotId,
+    domain::{bot::BotId, TurnContext},
     infrastructure::{
         herdr::{has_error_code, HerdrAgent},
         AgentSessions,
@@ -15,13 +15,24 @@ pub(crate) fn run_chat_turn(
     pane: &str,
     target: &str,
     seed: &str,
-    message_id: Option<&str>,
+    context: &TurnContext,
 ) -> Result<()> {
-    let (profile, entries, room) = store.tx(|repos, _| {
+    let (profile, entries, room, return_instruction) = store.tx(|repos, _| {
+        let mut return_instruction = String::new();
+        if let Some(address) = &context.return_to {
+            let origin = repos.chats.snapshot(&address.chat_id)?;
+            if !origin.archived() && origin.has_bot(bot) {
+                let original = address.message_id.as_deref()
+                    .map(|id| repos.transcript.entry(&address.chat_id, id)).transpose()?;
+                return_instruction = format!("This is a reply to your question. Continue here for clarification, or write your own answer with say {} \"your answer\". Original request: {}",
+                    address.chat_id, original.as_ref().map_or("", |entry| entry.content()));
+            }
+        }
         Ok((
             repos.bots.get(&BotId::from(bot))?,
             repos.transcript.page_entries(target, i64::MAX, 24)?,
             repos.chats.snapshot(target)?,
+            return_instruction,
         ))
     })?;
     let history = entries
@@ -50,15 +61,15 @@ pub(crate) fn run_chat_turn(
         .collect::<Vec<_>>()
         .join("\n");
     let cli = sessions.herdr.cli.to_string_lossy().replace('\\', "/");
-    let reply_instruction = message_id.filter(|_| room.is_room()).map_or_else(String::new, |id| {
+    let reply_instruction = context.message_id.as_deref().filter(|_| room.is_room()).map_or_else(String::new, |id| {
         format!("In this room, ask a teammate by mentioning @<bot-id>. To answer this message in its thread, use say --reply-to {id} {target} \"your reply\". A reply to another bot is delivered to its inbox.")
     });
     let prompt = format!(
         "You are {name} (bot ID {bot_id}) in herdr-bot chat {target}. Role: {instruction}. Members: {members:?}.\n\
         Use the native CLI at {cli} from this pane. Run it with arguments: say {target} \"your reply\" (or pass {target} if finished). \
         Call the CLI to post; terminal output is private. In PowerShell invoke a quoted path with &. \
-        Use inbox to check for messages addressed to you across chats. For a handoff to another conversation, use message <bot-or-room-id> \"task\". Do not repeat earlier replies.\n\
-        {reply_instruction}\nCurrent request:\n{seed}\nRecent conversation:\n{history}",
+        Use inbox to check for messages addressed to you across chats. To ask a teammate, use message <bot-or-room-id> \"your question\". The reply comes back to you.\n\
+        {reply_instruction}\n{return_instruction}\nCurrent request:\n{seed}\nRecent conversation:\n{history}",
         name = profile.name,
         bot_id = profile.id.as_str(),
         instruction = profile.instruction,

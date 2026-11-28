@@ -46,6 +46,7 @@ impl PromptAnswer<'_> {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ReviewDecision {
     Approve,
+    Answer,
     Deny,
     Human,
 }

@@ -62,7 +62,7 @@ pub(crate) fn run_chat(
         &pane,
         target,
         &job.seed,
-        job.context.message_id.as_deref(),
+        &job.context,
     );
     let _roster = sessions.roster.lock().unwrap();
     let turn = sessions.active.lock().unwrap().remove(&bot);

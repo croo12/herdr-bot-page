@@ -1,8 +1,8 @@
 use super::{Chats, Events, Repositories};
 use crate::domain::{
     self,
-    channel::{Channel, ChannelKind},
-    chat::{ProfileUpdate, RoomDraft},
+    bot::AvatarColor,
+    channel::{Channel, ChannelKind, RoomDetails},
 };
 use anyhow::Result;
 use serde::Serialize;
@@ -85,22 +85,22 @@ impl ChatSnapshot {
         self.0["hasUnread"] = (unread || count > 0).into();
         self.0["unreadCount"] = count.max(i64::from(unread)).into();
     }
-    pub fn apply_profile(&mut self, update: ProfileUpdate) {
-        if let Some(name) = update.name {
-            self.0["name"] = name.into();
-        }
-        if let Some(label) = update.label {
-            self.0["title"] = label.into();
-        }
-        if let Some(instruction) = update.instruction {
-            self.0["description"] = instruction.into();
-        }
-        if let Some(color) = update.avatar_color {
-            self.0["avatarColor"] = json!(color);
-        }
-        if let Some(shape) = update.avatar_shape {
-            self.0["avatarShape"] = json!(shape);
-        }
+    pub fn set_room_name(&mut self, name: String) -> Result<()> {
+        anyhow::ensure!(self.is_room(), "invalid_args: expected a room");
+        self.0["name"] = name.into();
+        Ok(())
+    }
+    pub fn set_title(&mut self, title: String) {
+        self.0["title"] = title.into();
+    }
+    pub fn set_description(&mut self, description: String) {
+        self.0["description"] = description.into();
+    }
+    pub fn set_avatar_color(&mut self, color: Option<&AvatarColor>) {
+        self.0["avatarColor"] = json!(color);
+    }
+    pub fn set_avatar_shape(&mut self, shape: Option<String>) {
+        self.0["avatarShape"] = shape.into();
     }
 }
 
@@ -141,13 +141,19 @@ impl Repositories<'_> {
     pub fn insert_room(
         &self,
         channel: &Channel,
-        draft: &RoomDraft,
+        details: &RoomDetails,
+        member_ids: &[String],
+        request_id: Option<&str>,
         events: &mut Events,
     ) -> Result<ChatSnapshot> {
-        let params = serde_json::to_value(draft)?;
+        let params = json!({
+            "title": details.title, "description": details.description,
+            "avatarShape": details.avatar_shape, "avatarColor": details.avatar_color,
+            "memberIds": member_ids,
+        });
         let room = ChatSnapshot::from_channel(channel, &params);
         self.chats.save(&room.0)?;
-        if let Some(request_id) = &draft.request_id {
+        if let Some(request_id) = request_id {
             self.chats
                 .remember_request(request_id, channel.id.as_str())?;
         }

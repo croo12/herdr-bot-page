@@ -178,7 +178,7 @@ fn prepare(
                 0,
                 TurnContext {
                     message_id: Some(entry_id.into()),
-                    delegation: None,
+                    ..Default::default()
                 },
             ),
         );

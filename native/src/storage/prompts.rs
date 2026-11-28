@@ -21,12 +21,26 @@ impl<'db> Prompts<'db> {
             .db
             .query_row(
                 "SELECT chat,data FROM entries WHERE json_extract(data,'$.kind')='prompt'
-             AND json_extract(data,'$.author.id')=? AND json_extract(data,'$.status')='pending'
+             AND coalesce(json_extract(data,'$.promptTargetId'),json_extract(data,'$.author.id'))=? AND json_extract(data,'$.status')='pending'
              ORDER BY rowid DESC LIMIT 1",
                 [bot],
                 |row| Ok((row.get(0)?, EntrySnapshot(row.get(1)?))),
             )
             .optional()?)
+    }
+    pub(crate) fn observed_for_message(
+        &self,
+        bot: &str,
+        chat: &str,
+        message: &str,
+        signature: &str,
+    ) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entries WHERE json_extract(data,'$.originChatId')=? AND json_extract(data,'$.requestMessageId')=?
+            AND json_extract(data,'$.author.id')=? AND json_extract(data,'$.prompt.signature')=?)",
+            rusqlite::params![chat, message, bot, signature],
+            |row| row.get(0),
+        )?)
     }
     pub(crate) fn pending_for_delegation(&self, tracker: &str) -> Result<Option<(String, String)>> {
         Ok(self.db.query_row(
@@ -41,7 +55,7 @@ impl<'db> Prompts<'db> {
         signature: &str,
     ) -> Result<Option<(String, EntrySnapshot)>> {
         Ok(self.db.query_row(
-            "SELECT chat,data FROM entries WHERE json_extract(data,'$.author.id')=?
+                "SELECT chat,data FROM entries WHERE coalesce(json_extract(data,'$.promptTargetId'),json_extract(data,'$.author.id'))=?
              AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.prompt.signature')=?
              ORDER BY rowid DESC LIMIT 1",
             [bot, signature], |row| Ok((row.get(0)?, EntrySnapshot(row.get(1)?))),
@@ -50,6 +64,19 @@ impl<'db> Prompts<'db> {
 }
 
 impl EntrySnapshot {
+    pub fn address_prompt(&mut self, reviewer: &str, question: &str, same_chat: bool) {
+        self.0["requestedReviewer"] = reviewer.into();
+        self.0["requestMessageId"] = question.into();
+        if same_chat {
+            self.0["replyTo"] = question.into();
+        }
+    }
+    pub fn requested_reviewer(&self) -> Option<&str> {
+        self.0["requestedReviewer"].as_str()
+    }
+    pub fn request_message(&self) -> Option<&str> {
+        self.0["requestMessageId"].as_str()
+    }
     pub(crate) fn pending_prompt(
         bot: &str,
         name: &str,
@@ -69,7 +96,7 @@ impl EntrySnapshot {
 
     pub(crate) fn matches_prompt(&self, prompt: &PendingPrompt) -> bool {
         self.0["prompt"]["signature"].as_str() == Some(&prompt.signature)
-            || self.0["prompt"]["kind"] == "unknown"
+            || (self.requested_reviewer().is_none() && self.0["prompt"]["kind"] == "unknown")
     }
 
     pub(crate) fn set_prompt(&mut self, prompt: &PendingPrompt) {
@@ -114,6 +141,58 @@ impl EntrySnapshot {
 }
 
 impl Repositories<'_> {
+    pub fn refer_prompt_to_user(
+        &self,
+        chat: &str,
+        mut entry: EntrySnapshot,
+        worker: &crate::domain::bot::BotId,
+        review: &PermissionReview,
+        prompt: &PendingPrompt,
+        events: &mut Events,
+    ) -> Result<()> {
+        let origin = entry.origin_chat_id().unwrap_or(chat).to_owned();
+        let request = entry.request_message();
+        let address = if let Some(question) = request {
+            self.inbox
+                .reply_destination(&origin, question, &review.reviewer_id)?
+        } else {
+            None
+        };
+        let address = address.unwrap_or_else(|| crate::domain::ReplyDestination {
+            chat_id: origin.clone(),
+            message_id: request.map(str::to_owned),
+        });
+        let channel = self.chats.find(&address.chat_id)?.map(super::ChatSnapshot);
+        let destination = if channel.is_some_and(|channel| {
+            !channel.archived()
+                && channel.has_bot(&review.reviewer_id)
+                && channel.visible_to(&Participant::User)
+        }) {
+            address
+        } else {
+            crate::domain::ReplyDestination {
+                chat_id: self
+                    .chats
+                    .open_user_direct_id(&review.reviewer_id.as_str().into(), events)?,
+                message_id: None,
+            }
+        };
+        entry.resolve_prompt();
+        self.update(chat, &entry, events)?;
+        let mut referral = EntrySnapshot::pending_prompt(
+            &review.reviewer_id,
+            &review.name,
+            prompt,
+            Some(&origin),
+            None,
+        );
+        referral.0["promptTargetId"] = json!(worker.as_str());
+        referral.0["replyTo"] = json!(destination.message_id);
+        referral.set_review(review);
+        self.append(&destination.chat_id, referral, events)?;
+        self.update_bot_status(worker, "blocked", Some(prompt), events)
+    }
+
     pub fn append_review_reply(
         &self,
         channel: &str,

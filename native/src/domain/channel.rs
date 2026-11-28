@@ -16,6 +16,14 @@ impl ChannelId {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RoomDetails {
+    pub title: String,
+    pub description: String,
+    pub avatar_color: Option<String>,
+    pub avatar_shape: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ChannelKind {
     Direct,
     Room { name: String },
@@ -35,13 +43,11 @@ impl Channel {
         }
     }
 
-    pub fn room(name: &str) -> anyhow::Result<Self> {
+    pub fn room(name: String) -> anyhow::Result<Self> {
         anyhow::ensure!(!name.trim().is_empty(), "invalid_args: missing name");
         Ok(Self {
             id: ChannelId(format!("room-{}", super::id())),
-            kind: ChannelKind::Room {
-                name: name.to_owned(),
-            },
+            kind: ChannelKind::Room { name },
         })
     }
 }

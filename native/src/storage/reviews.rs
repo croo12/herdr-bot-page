@@ -66,8 +66,9 @@ impl<'db> Reviews<'db> {
     pub(crate) fn unassigned(&self) -> Result<Vec<UnassignedReview>> {
         let mut statement = self.db.prepare("SELECT e.chat,e.data,b.data,room.data FROM entries e JOIN chats room ON room.id=e.chat
                 JOIN bots b ON b.id=json_extract(e.data,'$.author.id')
-                WHERE json_extract(room.data,'$.kind')='room'
-                AND json_extract(e.data,'$.status')='pending' AND json_extract(e.data,'$.prompt.kind')='permission'
+                WHERE (json_extract(room.data,'$.kind')='room' AND json_extract(e.data,'$.prompt.kind')='permission'
+                       OR json_extract(e.data,'$.requestedReviewer') IS NOT NULL)
+                AND json_extract(room.data,'$.archived') IS NOT 1 AND json_extract(e.data,'$.status')='pending'
                 AND json_extract(e.data,'$.permissionReview') IS NULL")?;
         let rows = statement.query_map([], |row| {
             Ok(UnassignedReview {
@@ -112,7 +113,9 @@ impl<'db> Reviews<'db> {
         Ok(self.db.query_row("SELECT r.chat,e.data,b.data,a.data FROM permission_reviews r
                 JOIN entries e ON e.chat=r.chat AND e.seq=r.seq JOIN bots b ON b.id=r.target JOIN bots a ON a.id=r.reviewer JOIN chats room ON room.id=e.chat
                 WHERE r.ticket=? AND r.pane=? AND json_extract(a.data,'$.bot.paneId')=r.pane
-                AND r.chat=? AND json_extract(room.data,'$.kind')='room' AND r.reviewer!=r.target
+                AND r.chat=? AND json_extract(room.data,'$.archived') IS NOT 1 AND r.reviewer!=r.target
+                AND (json_extract(e.data,'$.requestedReviewer')=r.reviewer OR
+                     (json_extract(e.data,'$.requestedReviewer') IS NULL AND json_extract(room.data,'$.kind')='room'))
                 AND r.reviewer IN (SELECT value FROM json_each(room.data,'$.memberIds'))
                 AND r.target IN (SELECT value FROM json_each(room.data,'$.memberIds'))
                 AND json_extract(e.data,'$.status')='pending' AND json_extract(e.data,'$.permissionReview.decision')='pending'
@@ -132,7 +135,9 @@ impl EntrySnapshot {
     pub(crate) fn reviewable_prompt(&self) -> Option<PendingPrompt> {
         let prompt = &self.0["prompt"];
         // Older or incomplete records must explicitly identify a single-choice permission.
-        if prompt["kind"] != "permission" || prompt["multiSelect"] != false {
+        if self.requested_reviewer().is_none()
+            && (prompt["kind"] != "permission" || prompt["multiSelect"] != false)
+        {
             return None;
         }
         PendingPrompt::deserialize(prompt).ok()

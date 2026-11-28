@@ -106,9 +106,9 @@ impl<'db> Chats<'db> {
         Ok(rows)
     }
     pub(crate) fn visible_list(&self) -> Result<Vec<Value>> {
-        let mut query = self
-            .db
-            .prepare("SELECT data FROM bots UNION ALL SELECT data FROM user_channels")?;
+        let mut query = self.db.prepare(
+            "SELECT data FROM user_bot_profiles UNION ALL SELECT data FROM user_channels",
+        )?;
         let rows = query.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -168,6 +168,11 @@ impl<'db> Chats<'db> {
         if chat.visible_to(&Participant::User) {
             if chat.is_direct() && !chat.archived() {
                 chat = self.user_channel(chat.id()?)?;
+            } else if chat.is_bot()
+                && chat.0["bot"]["status"] == "blocked"
+                && chat.0["awaitingUserResponse"].is_null()
+            {
+                chat.0["bot"]["pendingPrompt"] = Value::Null;
             }
             events.record("chat.changed", chat.0.clone());
         }

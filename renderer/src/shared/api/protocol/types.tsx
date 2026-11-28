@@ -133,11 +133,12 @@ export interface TranscriptEntry {
     readonly rootId: string;
   };
   readonly task?: MessageTask;
-  readonly permissionDecision?: "approve" | "deny" | "human";
+  readonly promptTargetId?: string;
+  readonly permissionDecision?: "approve" | "deny" | "human" | "answer";
   readonly permissionReview?: {
     readonly reviewerId: string;
     readonly name: string;
-    readonly decision: "pending" | "approve" | "deny" | "human" | "unavailable";
+    readonly decision: "pending" | "approve" | "deny" | "human" | "unavailable" | "answer";
     readonly reason?: string;
   };
   readonly id: string;

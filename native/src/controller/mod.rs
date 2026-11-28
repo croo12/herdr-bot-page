@@ -1,4 +1,5 @@
 mod create_bot;
+mod create_room;
 pub mod ipc;
 mod profile;
 mod relaunch_bot;
@@ -169,10 +170,10 @@ impl Controller<'_> {
                 self.store,
                 string_field(&params, "query")
             )?)),
-            "chat.updateProfile" => Ok(json!(chats::update_profile(
+            "chat.updateProfile" => Ok(json!(profile::update_chat(
                 self.store,
-                chats::ProfileTarget::Chat(need(&params, "chatId")?),
-                profile::input(&params)?,
+                need(&params, "chatId")?,
+                &params,
             )?)),
             "chat.setHidden" | "chat.setNotifyOnUpdates" | "chat.markRead" | "chat.setUnread" => {
                 let boolean = |key: &str| {
@@ -199,9 +200,9 @@ impl Controller<'_> {
             }
             "chat.delete" => crate::application::delete_chats(self.store, self.sessions, &params),
             "room.create" => {
-                let draft = serde_json::from_value(params)
+                let request: create_room::CreateRoomRequest = serde_json::from_value(params)
                     .context("invalid_args: invalid room creation request")?;
-                let chat = rooms::create_room(self.store, &draft)?;
+                let chat = rooms::create_room(self.store, request.into())?;
                 Ok(json!({ "chat": chat }))
             }
             "room.setMembers" => {
@@ -402,16 +403,16 @@ impl Controller<'_> {
                 })
             }
             "cli.pass" => self.agent_action(AgentAction::Pass, &params),
-            "cli.message" => self.agent_action(AgentAction::Delegate, &params),
+            "cli.message" => self.agent_action(AgentAction::Message, &params),
             "cli.dm" => self.agent_action(AgentAction::Direct, &params),
             "cli.whoami" | "cli.profile" => Ok(json!(chats::profile_for_pane(
                 self.store,
                 need(&params, "paneId")?
             )?)),
-            "cli.profileUpdate" => Ok(json!(chats::update_profile(
+            "cli.profileUpdate" => Ok(json!(profile::update_for_pane(
                 self.store,
-                chats::ProfileTarget::Pane(need(&params, "paneId")?),
-                profile::input(&params)?,
+                need(&params, "paneId")?,
+                &params,
             )?)),
             _ => bail!("unknown_method: {method}"),
         }

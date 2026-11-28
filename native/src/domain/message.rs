@@ -26,8 +26,4 @@ impl Message {
             content: content.into(),
         }
     }
-
-    pub fn copy_to(&self, channel_id: ChannelId) -> Self {
-        Self::new(channel_id, self.author.clone(), self.content.clone())
-    }
 }

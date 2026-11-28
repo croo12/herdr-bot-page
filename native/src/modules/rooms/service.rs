@@ -1,21 +1,37 @@
 use crate::{
-    domain::{bot::BotId, channel::Channel, chat::RoomDraft},
+    domain::{
+        bot::BotId,
+        channel::{Channel, RoomDetails},
+    },
     storage::{ChatSnapshot, Repositories, Store},
 };
 use anyhow::{bail, ensure, Result};
 use std::collections::HashSet;
 
+pub(crate) struct RoomDraft {
+    pub name: String,
+    pub member_ids: Vec<String>,
+    pub details: RoomDetails,
+    pub request_id: Option<String>,
+}
+
 pub(crate) fn set_activity(store: &Store, target: &str, running: bool) {
     let _ = store.tx(|repos, events| repos.chats.set_activity(target, running, events));
 }
-pub(crate) fn create_room(store: &Store, draft: &RoomDraft) -> Result<ChatSnapshot> {
+pub(crate) fn create_room(store: &Store, draft: RoomDraft) -> Result<ChatSnapshot> {
     store.tx(|repos, events| {
         if let Some(existing) = repos.chats.room_for_request(draft.request_id.as_deref())? {
             return Ok(existing);
         }
         validate_members(repos, &draft.member_ids)?;
-        let room = Channel::room(&draft.name)?;
-        repos.insert_room(&room, draft, events)
+        let room = Channel::room(draft.name)?;
+        repos.insert_room(
+            &room,
+            &draft.details,
+            &draft.member_ids,
+            draft.request_id.as_deref(),
+            events,
+        )
     })
 }
 pub(crate) fn room_with_members(

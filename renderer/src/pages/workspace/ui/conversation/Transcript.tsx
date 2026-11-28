@@ -163,9 +163,9 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
             return <DateSeparator key={row.key} timestampMs={row.timestampMs} />;
           if (row.type === "notice") return <Notice key={row.key} entry={row.entry} />;
           if (row.type === "prompt") {
-            const authorId = getAuthor(row.entry)?.id;
+            const authorId = row.entry.promptTargetId ?? getAuthor(row.entry)?.id;
             const botChat =
-              chat.kind === "bot"
+              chat.kind === "bot" && chat.id === authorId
                 ? chat
                 : (chats.find((candidate) => candidate.id === authorId) ?? null);
             return (

@@ -1,4 +1,5 @@
 use super::ChatSnapshot;
+use crate::domain::ReplyDestination;
 use crate::domain::{
     content, now, participant::Participant, ChatJob, DelegationUpdate, Delivery, MessageSource,
     TurnContext,
@@ -12,6 +13,29 @@ pub(crate) struct Inbox<'db>(&'db Connection);
 impl<'db> Inbox<'db> {
     pub fn new(db: &'db Connection) -> Self {
         Self(db)
+    }
+
+    pub fn remember_origin(
+        &self,
+        chat: &str,
+        message: &str,
+        sender: &str,
+        origin: &str,
+        parent: Option<&str>,
+    ) -> Result<()> {
+        self.0.execute("INSERT INTO message_origins(chat,message,sender,origin_chat,origin_message) VALUES (?,?,?,?,?)",
+            params![chat,message,sender,origin,parent])?;
+        Ok(())
+    }
+
+    pub fn reply_destination(
+        &self,
+        chat: &str,
+        question: &str,
+        sender: &str,
+    ) -> Result<Option<ReplyDestination>> {
+        Ok(self.0.query_row("SELECT origin_chat,origin_message FROM message_origins WHERE chat=? AND message=? AND sender=?",
+            params![chat,question,sender], |row| Ok(ReplyDestination { chat_id: row.get(0)?, message_id: row.get(1)? })).optional()?)
     }
 
     pub fn deliver(
@@ -83,6 +107,17 @@ impl<'db> Inbox<'db> {
             {
                 continue;
             }
+            // A reply to a question must reach its sender even at the bot-to-bot depth limit.
+            let depth = match (depth, entry["replyTo"].as_str()) {
+                (3.., Some(question))
+                    if self
+                        .reply_destination(chat.id()?, question, bot.as_str())?
+                        .is_some() =>
+                {
+                    2
+                }
+                _ => depth,
+            };
             self.0.execute(
                 "INSERT INTO inbox(bot,chat,seq,depth) VALUES(?,?,?,?)",
                 params![
@@ -147,14 +182,42 @@ impl<'db> Inbox<'db> {
             "UPDATE inbox SET state='queued' WHERE bot=? AND chat=? AND seq=?",
             params![bot, chat, seq],
         )?;
+        let mut context = TurnContext::from_entry(&chat, &entry);
+        if entry["kind"] == "send-message" {
+            let channel = super::Chats::new(self.0).snapshot(&chat)?;
+            context.requester = entry["author"]["id"]
+                .as_str()
+                .filter(|author| channel.has_bot(author) && *author != bot)
+                .map(str::to_owned);
+        }
+        if let Some(question) = entry["replyTo"].as_str() {
+            if let Some(destination) = self.reply_destination(&chat, question, bot)? {
+                let origin = super::Chats::new(self.0).snapshot(&destination.chat_id)?;
+                if !origin.archived() && origin.has_bot(bot) {
+                    // The bot that supplied an answer is not the owner of the original request.
+                    let request = destination
+                        .message_id
+                        .as_deref()
+                        .map(|id| super::Transcript::new(self.0).by_id(&destination.chat_id, id))
+                        .transpose()?;
+                    context.requester = request
+                        .as_ref()
+                        .filter(|entry| entry["kind"] == "send-message")
+                        .and_then(|entry| entry["author"]["id"].as_str())
+                        .filter(|author| *author != bot && origin.has_bot(author))
+                        .map(str::to_owned);
+                    context.return_to = Some(Box::new(destination));
+                }
+            }
+        }
         let job = ChatJob {
             delivery: Some(Delivery {
                 bot: bot.into(),
                 chat: chat.clone(),
                 seq,
             }),
-            context: TurnContext::from_entry(&chat, &entry),
-            seed: content(&entry).into(),
+            context,
+            seed: content(&entry).to_owned(),
             depth,
         };
         Ok(Some((chat, job)))
@@ -234,5 +297,44 @@ impl<'db> Inbox<'db> {
             params![room, serde_json::to_string(members)?],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Store;
+
+    #[test]
+    fn interleaved_questions_keep_private_reply_destinations_after_restart() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path(), |_| {})?;
+        store.tx(|repos, events| {
+            for id in ["alice", "bob"] {
+                repos.chats.save(&json!({"kind":"bot","id":id,"name":id}))?;
+            }
+            for id in ["one", "two", "shared"] {
+                repos.chats.save(&json!({"kind":"room","id":id,"memberIds":["alice","bob"]}))?;
+            }
+            for origin in ["one", "two"] {
+                let question = repos.append_entry("shared",json!({"kind":"send-message","author":{"id":"alice"},"message":{"content":"Which tests?"}}),events)?;
+                let id = question["id"].as_str().unwrap();
+                repos.inbox.remember_origin("shared",id,"alice",origin,None)?;
+                let reply = repos.append_entry("shared",json!({"kind":"send-message","author":{"id":"bob"},"replyTo":id,"message":{"content":"Library tests."}}),events)?;
+                repos.inbox.deliver(&repos.chats.snapshot("shared")?, &reply, MessageSource::Bot("bob"), 3)?;
+                assert!(repos.inbox.reply_destination("shared",id,"bob")?.is_none());
+            }
+            Ok(())
+        })?;
+        drop(store);
+        Store::open(home.path(), |_| {})?.tx(|repos, _| {
+            for origin in ["one", "two"] {
+                let (chat, job) = repos.inbox.reserve_next("alice")?.unwrap();
+                assert_eq!(chat, "shared");
+                assert_eq!(job.context.return_to.unwrap().chat_id, origin);
+                repos.inbox.finish(&job.delivery.unwrap())?;
+            }
+            Ok(())
+        })
     }
 }

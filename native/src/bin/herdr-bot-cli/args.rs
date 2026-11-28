@@ -63,7 +63,7 @@ pub(super) enum Action {
     Say {
         #[arg(long)]
         reply_to: Option<String>,
-        #[arg(long, requires = "reply_to", value_parser = ["approve", "deny", "human"])]
+        #[arg(long, requires = "reply_to", value_parser = ["approve", "deny", "human", "answer"])]
         decision: Option<String>,
         #[command(flatten)]
         message: Message,

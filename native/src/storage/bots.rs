@@ -268,6 +268,14 @@ impl super::Repositories<'_> {
             Value::Null
         };
         row["awaitingUserResponse"] = match status {
+            "blocked"
+                if self
+                    .prompts
+                    .pending(id.as_str())?
+                    .is_some_and(|(_, entry)| entry.requested_reviewer().is_some()) =>
+            {
+                Value::Null
+            }
             "blocked" => json!({"reason":"approval"}),
             "offline" => json!({"reason":"offline"}),
             _ => Value::Null,

@@ -51,10 +51,10 @@ fn apply_review(
     let _guard = sessions.roster.lock().unwrap();
     let decision = reply.decision;
     if let Some(permission) = reviews::resolve_reply(store, &sessions.herdr, reply)? {
-        let action = if decision == ReviewDecision::Approve {
-            PromptAction::Option(&permission.once_key)
-        } else {
-            PromptAction::Cancel
+        let action = match &permission.action {
+            reviews::ReviewedAction::Option(key) => PromptAction::Option(key),
+            reviews::ReviewedAction::Text(text) => PromptAction::Text(text),
+            reviews::ReviewedAction::Cancel => PromptAction::Cancel,
         };
         let answer = AnswerPrompt {
             bot_id: &permission.bot_id,

@@ -1,7 +1,5 @@
 use super::{EntrySnapshot, Events, Repositories};
-use crate::domain::{
-    message::Message, participant::Participant, prompt::ReviewDecision, DelegationRef,
-};
+use crate::domain::{message::Message, participant::Participant, prompt::ReviewDecision};
 use anyhow::Result;
 use serde_json::json;
 
@@ -11,17 +9,6 @@ pub(crate) struct MessageMetadata<'a> {
     pub client_nonce: Option<&'a str>,
     pub rich_text: Option<&'a str>,
     pub review_decision: Option<ReviewDecision>,
-    pub delegation: Option<MessageDelegation<'a>>,
-}
-
-pub(crate) enum MessageDelegation<'a> {
-    Tracker {
-        destination: &'a str,
-        name: &'a str,
-        parent: Option<&'a DelegationRef>,
-    },
-    From(&'a DelegationRef),
-    Reply(&'a DelegationRef),
 }
 
 impl Repositories<'_> {
@@ -54,28 +41,6 @@ impl Repositories<'_> {
         if let Some(decision) = metadata.review_decision {
             record["permissionDecision"] = json!(decision);
         }
-        match metadata.delegation {
-            Some(MessageDelegation::Tracker {
-                destination,
-                name,
-                parent,
-            }) => {
-                record["replyTo"] = json!(metadata.reply_to);
-                record["delegation"] =
-                    json!({ "targetChatId": destination, "targetName": name, "state": "queued" });
-                if let Some(parent) = parent {
-                    record["delegation"]["parentId"] = json!(parent.entry_id);
-                }
-            }
-            Some(MessageDelegation::From(link)) => {
-                record["delegatedFrom"] = json!({ "chatId": link.chat_id, "entryId": link.entry_id, "rootId": link.root_id });
-            }
-            Some(MessageDelegation::Reply(link)) => {
-                record["delegationId"] = json!(link.entry_id);
-                record["replyTo"] = json!(metadata.reply_to.unwrap_or(&link.root_id));
-            }
-            None => {}
-        }
         self.insert_entry(
             message.channel_id.as_str(),
             message.id.as_str(),
@@ -92,7 +57,7 @@ mod tests {
     use crate::storage::Store;
 
     #[test]
-    fn copied_messages_keep_the_author_and_have_their_own_channel_and_id() -> Result<()> {
+    fn messages_keep_their_author_and_channel() -> Result<()> {
         let home = tempfile::tempdir()?;
         let store = Store::open(home.path(), |_| {})?;
         let original = Message::new(
@@ -100,18 +65,22 @@ mod tests {
             Participant::Bot("reviewer".into()),
             "Reviewed",
         );
-        let copy = original.copy_to("destination".into());
-        assert_ne!(original.id, copy.id);
+        let second = Message::new(
+            "destination".into(),
+            Participant::Bot("reviewer".into()),
+            "Another message",
+        );
+        assert_ne!(original.id, second.id);
         store.tx(|repos, events| {
-            for message in [&original, &copy] {
+            for message in [&original, &second] {
                 let channel = message.channel_id.as_str();
                 repos.chats.save(&json!({"id": channel, "kind": "room"}))?;
                 repos.append_message(message, "Reviewer", &MessageMetadata::default(), events)?;
                 let row = repos.transcript.by_id(channel, message.id.as_str())?;
                 assert_eq!(row["author"]["id"], "reviewer");
-                assert_eq!(row["message"]["content"], "Reviewed");
+                assert_eq!(row["message"]["content"], message.content);
             }
-            assert!(!repos.transcript.contains("source", copy.id.as_str())?);
+            assert!(!repos.transcript.contains("source", second.id.as_str())?);
             Ok(())
         })
     }

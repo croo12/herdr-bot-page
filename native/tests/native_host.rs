@@ -320,20 +320,40 @@ fn direct_titles_follow_the_other_participant_and_rooms_keep_their_own_names() {
     assert!(ipc::request(
         home,
         "chat.updateProfile",
-        &json!({"chatId":id,"name":"Custom"})
+        &json!({"chatId":id,"name":"Custom","description":"must not be saved"})
     )
     .is_err());
+    let direct = call(
+        "chat.updateProfile",
+        json!({"chatId":id,"avatarColor":"blue"}),
+    );
+    assert_eq!(direct["description"], "");
+    assert_eq!(direct["avatarColor"], "blue");
+    let direct = call(
+        "chat.updateProfile",
+        json!({"chatId":id,"description":"Notes"}),
+    );
+    assert_eq!(direct["description"], "Notes");
+    assert_eq!(direct["avatarColor"], "blue");
+    let direct = call(
+        "chat.updateProfile",
+        json!({"chatId":id,"avatarColor":null}),
+    );
+    assert_eq!(direct["avatarColor"], Value::Null);
+    assert_eq!(direct["name"], "Reviewer");
     let room = call(
         "room.create",
-        json!({"name":"Design","memberIds":["tester"]}),
+        json!({"name":"Design","memberIds":["tester"],"title":"Team","description":"Design work","avatarShape":"circle","avatarColor":"violet"}),
     );
-    assert_eq!(
-        call(
-            "chat.updateProfile",
-            json!({"chatId":room["chat"]["id"],"name":"Planning"})
-        )["name"],
-        "Planning"
+    let renamed = call(
+        "chat.updateProfile",
+        json!({"chatId":room["chat"]["id"],"name":"Planning"}),
     );
+    assert_eq!(renamed["name"], "Planning");
+    assert_eq!(renamed["title"], "Team");
+    assert_eq!(renamed["description"], "Design work");
+    assert_eq!(renamed["avatarShape"], "circle");
+    assert_eq!(renamed["avatarColor"], "violet");
 }
 
 #[test]

@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[track_caller]
 fn wait(mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
@@ -179,90 +180,159 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
         .unwrap()["chat"]["id"]
         .clone();
     fs::write(home.join("delegation-room"), room.as_str().unwrap()).unwrap();
-    let message = engine
-        .call(
-            "message.send",
-            json!({"chatId":room,"text":"Delegate build verification"}),
-        )
-        .unwrap();
-    let thread = || {
+    let private = engine
+        .call("chat.openDirect", json!({"botId":"worker","paneId":"p2"}))
+        .unwrap()["id"]
+        .clone();
+    let page = |chat: &serde_json::Value, pane: Option<&str>| {
         engine
-            .call(
-                "transcript.thread",
-                json!({"chatId":room,"rootId":message["entryId"]}),
-            )
+            .call("transcript.page", json!({"chatId":chat,"paneId":pane}))
             .unwrap()["entries"]
             .clone()
     };
-    wait(|| thread()[1]["delegation"]["state"] == "waiting");
-    let tracker = thread()[1].clone();
-    let prompt_id = &tracker["delegation"]["promptId"];
-    let target = &tracker["delegation"]["targetChatId"];
-    let prompt_chat = &tracker["delegation"]["promptChatId"];
-    assert_ne!(target, prompt_chat);
     assert!(engine
-        .call("transcript.page", json!({"chatId":target}))
+        .call("transcript.page", json!({"chatId":private}))
         .is_err());
-    let inbox_chat = engine
-        .call("transcript.page", json!({"chatId":target,"paneId":"p1"}))
-        .unwrap();
-    assert!(inbox_chat["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|entry| entry["delegatedFrom"]["entryId"] == tracker["id"]));
-    let worker = engine
-        .call("transcript.page", json!({"chatId":prompt_chat}))
-        .unwrap();
-    let entries = worker["entries"].as_array().unwrap();
-    let prompt = entries
-        .iter()
-        .find(|entry| entry["id"] == *prompt_id)
-        .unwrap();
-    assert_eq!(prompt["kind"], "prompt");
-    engine.call("prompt.answer",json!({"botId":"worker","signature":prompt["prompt"]["signature"],"action":"option","key":prompt["prompt"]["options"][0]["key"]})).unwrap();
-    wait(|| thread()[1]["delegation"]["state"] == "completed");
-    let finished = thread();
-    assert_eq!(finished.as_array().unwrap().len(), 3, "{finished}");
-    assert!(finished[1]["delegation"]["promptId"].is_null());
-    assert_eq!(finished[2]["author"]["id"], "worker");
-    assert_eq!(finished[2]["delegationId"], tracker["id"]);
-    assert_eq!(
-        finished[2]["message"]["content"],
-        "Verified the delegated build"
-    );
-    wait(|| engine.call("host.status", json!({})).unwrap()["runningChatIds"] == json!([]));
+
+    for (index, decision) in ["approve", "human", "answer"].into_iter().enumerate() {
+        if decision == "answer" {
+            fs::write(home.join("worker-question"), "").unwrap();
+        }
+        let _ = fs::remove_file(home.join("ticket"));
+        let _ = fs::remove_file(home.join("delegated-once"));
+        let question = engine
+            .call(
+                "message.send",
+                json!({"chatId":room,"text":"Delegate build verification"}),
+            )
+            .unwrap()["entryId"]
+            .clone();
+        let thread = || {
+            engine
+                .call(
+                    "transcript.thread",
+                    json!({"chatId":room,"rootId":question}),
+                )
+                .unwrap()["entries"]
+                .clone()
+        };
+        wait(|| home.join("ticket").exists());
+        let ticket = fs::read_to_string(home.join("ticket")).unwrap();
+        let private_entries = page(&private, Some("p2"));
+        let card = private_entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|entry| entry["kind"] == "prompt")
+            .unwrap();
+        assert_eq!(card["permissionReview"]["reviewerId"], "peer");
+        let bots = engine.call("chat.list", json!({})).unwrap();
+        let worker = bots
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == "worker")
+            .unwrap();
+        assert!(worker["awaitingUserResponse"].is_null());
+        assert!(worker["bot"]["pendingPrompt"].is_null());
+        assert_eq!(thread().as_array().unwrap().len(), 1);
+        assert!(engine
+            .call(
+                "prompt.answer",
+                json!({"botId":"worker","signature":card["prompt"]["signature"],"action":"cancel"})
+            )
+            .is_err());
+        let decide = |pane| {
+            let reason = if decision == "answer" {
+                "1"
+            } else {
+                "I need this build checked."
+            };
+            engine.call("cli.say",json!({"paneId":pane,"chatId":private,"replyTo":ticket,"decision":decision,"text":reason}))
+        };
+        assert!(decide("p1").is_err());
+        decide("p2").unwrap();
+        if decision == "human" {
+            let referred = thread();
+            let bots = engine.call("chat.list", json!({})).unwrap();
+            let worker = bots
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|chat| chat["id"] == "worker")
+                .unwrap();
+            assert_eq!(
+                worker["bot"]["pendingPrompt"]["signature"],
+                card["prompt"]["signature"]
+            );
+            assert_eq!(referred[1]["author"]["id"], "peer");
+            assert_eq!(referred[1]["promptTargetId"], "worker");
+            assert_eq!(
+                referred[1]["permissionReview"]["reason"],
+                "I need this build checked."
+            );
+            engine.call("prompt.answer",json!({"botId":"worker","signature":card["prompt"]["signature"],"action":"option","key":card["prompt"]["options"][0]["key"]})).unwrap();
+        }
+        wait(|| {
+            thread().as_array().unwrap().iter().any(|entry| {
+                entry["message"]["content"] == "I checked the result. The library build passes."
+            })
+        });
+        let visible = page(&room, None);
+        assert!(visible
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["author"]["id"] != "worker" && entry.get("delegation").is_none()));
+        let messages = page(&private, Some("p2"));
+        for text in [
+            "Check the delegated build",
+            "Which build should I check?",
+            "Check the library build",
+            "Verified the delegated build",
+        ] {
+            let count = |entries: &serde_json::Value| {
+                entries
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|entry| entry["message"]["content"] == text)
+                    .count()
+            };
+            assert_eq!(count(&visible), 0);
+            assert_eq!(count(&messages), index + 1);
+        }
+        wait(|| engine.call("host.status", json!({})).unwrap()["runningChatIds"] == json!([]));
+    }
     fs::write(home.join("delegation-failure"), "").unwrap();
-    let retry = engine
+    engine
         .call("message.send", json!({"chatId":room,"text":"Check again"}))
         .unwrap();
-    let retry_thread = || {
-        engine
-            .call(
-                "transcript.thread",
-                json!({"chatId":room,"rootId":retry["entryId"]}),
-            )
-            .unwrap()["entries"]
-            .clone()
-    };
-    wait(|| retry_thread()[1]["delegation"]["state"] == "failed");
-    assert!(retry_thread()[1]["delegation"]["detail"]
-        .as_str()
-        .unwrap()
-        .contains("agent_unavailable"));
-    let inbox = engine.call("cli.inbox", json!({"paneId":"p1"})).unwrap();
-    let delivery = inbox
+    let inbox = || engine.call("cli.inbox", json!({"paneId":"p1"})).unwrap();
+    wait(|| {
+        inbox()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["chatId"] == private && item["state"] == "unconfirmed")
+    });
+    let deliveries = inbox();
+    let failed = deliveries
         .as_array()
         .unwrap()
         .iter()
-        .find(|item| item["chatId"] == *target && item["state"] == "unconfirmed")
+        .find(|item| item["chatId"] == private && item["state"] == "unconfirmed")
         .unwrap();
     engine
         .call(
             "cli.inbox",
-            json!({"paneId":"p1","ack":delivery["messageId"]}),
+            json!({"paneId":"p1","ack":failed["messageId"]}),
         )
         .unwrap();
-    assert_eq!(retry_thread()[1]["delegation"]["state"], "completed");
-    assert_eq!(thread(), finished);
+    assert!(inbox()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["messageId"] != failed["messageId"]));
 }

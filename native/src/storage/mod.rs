@@ -8,7 +8,7 @@ mod entry_snapshot;
 pub(crate) use entry_snapshot::EntrySnapshot;
 mod inbox;
 mod messages;
-pub(crate) use messages::{MessageDelegation, MessageMetadata};
+pub(crate) use messages::MessageMetadata;
 mod prompts;
 mod reviews;
 mod settings;
@@ -124,6 +124,11 @@ impl Database {
             tx.commit()?;
         }
         connection.execute_batch(include_str!("user_channels.sql"))?;
+        if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(include_str!("message_origins.sql"))?;
+            tx.commit()?;
+        }
         connection.execute(
         "UPDATE chats SET data=json_set(data,'$.isRunning',json('false'),'$.currentActivity',null)
         WHERE json_extract(data,'$.isRunning')=1",
@@ -306,7 +311,7 @@ mod tests {
             repos.chats.save(&room)?;
             let request = repos.append_entry("room", json!({"kind":"send-message","delegation":{"state":"queued"}}), events)?;
             let tracking_id = request["id"].as_str().unwrap();
-            let link = DelegationRef {chat_id:"room".into(),entry_id:tracking_id.into(),root_id:tracking_id.into()};
+            let link = DelegationRef {chat_id:"room".into(),entry_id:tracking_id.into()};
             repos.inbox.deliver(&ChatSnapshot(room),&request,MessageSource::User,0)?;
             let start = |bot| -> Result<_> {
                 let (_,job) = repos.inbox.reserve_next(bot)?.unwrap();

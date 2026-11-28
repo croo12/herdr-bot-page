@@ -64,30 +64,59 @@ pub(crate) fn refresh_status(
             .lock()
             .unwrap()
             .get(id)
-            .map(|turn| (turn.chat.clone(), turn.context.delegation.clone()));
-        let active_chat = active_turn.as_ref().map(|(chat, _)| chat.as_str());
-        let delegation = active_turn.as_ref().and_then(|(_, link)| link.as_ref());
+            .map(|turn| (turn.chat.clone(), turn.context.clone()));
+        let active_chat = active_turn
+            .as_ref()
+            .map(|(chat, context)| context.request_chat(chat));
+        let context = active_turn.as_ref().map(|(_, context)| context);
+        let delegation = context.and_then(|context| context.delegation.as_ref());
         store.tx(|repos, events| {
-            if session.status.as_deref() == Some(status) && session.pending_prompt == prompt {
+            // Two consecutive requests can display an identical terminal menu between polls.
+            let new_request =
+                match (
+                    context
+                        .filter(|ctx| ctx.requester.is_some())
+                        .and_then(|ctx| ctx.request_message()),
+                    active_chat,
+                    &prompt,
+                ) {
+                    (Some(message), Some(chat), Some(current)) => !repos
+                        .prompts
+                        .observed_for_message(id, chat, message, &current.signature)?,
+                    _ => false,
+                };
+            if !new_request
+                && session.status.as_deref() == Some(status)
+                && session.pending_prompt == prompt
+            {
                 return Ok(());
             }
             let pending = repos.prompts.pending(id)?;
             // Herdr can display an already answered menu for one more refresh.
-            if pending.is_none() {
+            if !new_request && pending.is_none() {
                 if let (Some(current), Some(previous)) = (&prompt, &session.pending_prompt) {
                     if current.signature == previous.signature {
                         return Ok(());
                     }
                 }
             }
-            let origin = active_chat
-                .map(str::to_owned)
-                .or_else(|| pending.as_ref().map(|(chat, _)| chat.clone()));
+            let addressed = match context {
+                Some(context) => context.requester.as_deref().zip(context.request_message()),
+                None => pending
+                    .as_ref()
+                    .and_then(|(_, entry)| entry.requested_reviewer().zip(entry.request_message())),
+            }
+            .map(|(sender, message)| (sender.to_owned(), message.to_owned()));
+            let origin = active_chat.map(str::to_owned).or_else(|| {
+                pending
+                    .as_ref()
+                    .map(|(chat, entry)| entry.origin_chat_id().unwrap_or(chat).to_owned())
+            });
             let mut same_prompt = false;
             if let Some((previous_chat, mut entry)) = pending {
                 if let Some(current) = prompt
                     .as_ref()
-                    .filter(|current| entry.matches_prompt(current))
+                    .filter(|current| !new_request && entry.matches_prompt(current))
                 {
                     entry.set_prompt(current);
                     same_prompt = true;
@@ -108,20 +137,29 @@ pub(crate) fn refresh_status(
                 }
             }
             if let Some(prompt) = prompt.as_ref().filter(|_| !same_prompt) {
-                // A human must also be able to answer when the active turn is in a bot-only DM.
-                let target = match origin.as_deref() {
-                    Some(chat) if repos.chats.snapshot(chat)?.visible_to(&Participant::User) => {
+                let target = match (&addressed, origin.as_deref()) {
+                    (Some((sender, _)), _) => repos
+                        .chats
+                        .open_direct_snapshot(id, Some(sender), events)?
+                        .id()?
+                        .to_owned(),
+                    (_, Some(chat))
+                        if repos.chats.snapshot(chat)?.visible_to(&Participant::User) =>
+                    {
                         chat.to_owned()
                     }
                     _ => repos.chats.open_user_direct_id(&bot.id, events)?,
                 };
-                let entry = EntrySnapshot::pending_prompt(
+                let mut entry = EntrySnapshot::pending_prompt(
                     id,
                     &bot.name,
                     prompt,
                     origin.as_deref(),
                     delegation.map(|link| link.entry_id.as_str()),
                 );
+                if let Some((sender, question)) = &addressed {
+                    entry.address_prompt(sender, question, origin.as_deref() == Some(&target));
+                }
                 let entry = repos.append(&target, entry, events)?;
                 if let Some(link) = delegation {
                     let update = DelegationUpdate::Waiting {
@@ -165,10 +203,14 @@ pub(crate) fn answer_locked(
     if request.signature != prompt.signature {
         bail!("prompt_changed: form changed")
     }
-    let pending =
-        store.tx(|repos, _| Ok(repos.prompts.matching(id, request.signature)?.is_some()))?;
-    if !pending {
-        bail!("prompt_changed: request already answered")
+    let (_, pending) = store
+        .tx(|repos, _| repos.prompts.matching(id, request.signature))?
+        .ok_or_else(|| anyhow!("prompt_changed: request already answered"))?;
+    if let Some(sender) = pending.requested_reviewer() {
+        anyhow::ensure!(
+            review.is_some_and(|audit| audit.reviewer_id == sender),
+            "invalid_answer: this prompt is addressed to the requesting bot"
+        );
     }
 
     let answer = apply_action(&sessions.herdr, pane, provider, &prompt, request.action)?;
@@ -221,7 +263,10 @@ pub(crate) fn answer_locked(
     {
         if let Some(chat) = answered_chat {
             let mut active = sessions.active.lock().unwrap();
-            if let Some(turn) = active.get_mut(id).filter(|turn| turn.chat == chat) {
+            if let Some(turn) = active
+                .get_mut(id)
+                .filter(|turn| turn.context.request_chat(&turn.chat) == chat)
+            {
                 let reason = review.map_or("The user declined the request.", |review| {
                     review.reason.as_str()
                 });

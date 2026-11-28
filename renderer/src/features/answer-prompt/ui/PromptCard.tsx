@@ -105,7 +105,13 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
           </IconButton>
         </div>
       )}
-      {showAuthor && <div className={styles["hb-prompt-title"]}>{botChat?.name}</div>}
+      {showAuthor && (
+        <div className={styles["hb-prompt-title"]}>
+          {entry.permissionReview?.decision === "human" && entry.promptTargetId
+            ? entry.permissionReview.name
+            : botChat?.name}
+        </div>
+      )}
       {prompt.title != null && <div className={styles["hb-prompt-title"]}>{prompt.title}</div>}
       <div className={styles["hb-prompt-question"]}>
         {prompt.question}
@@ -119,6 +125,9 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
         )}
       </div>
       <PromptBody body={prompt.body} />
+      {entry.promptTargetId && entry.permissionReview?.reason && (
+        <p className={styles["hb-prompt-description"]}>{entry.permissionReview.reason}</p>
+      )}
       {entry.permissionReview &&
         (view.mode === "live" || entry.permissionReview.decision !== "pending") && (
           <div className={styles["hb-prompt-description"]}>
