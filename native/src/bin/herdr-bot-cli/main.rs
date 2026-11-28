@@ -9,7 +9,7 @@ fn run() -> Result<()> {
     let cli = Cli::parse();
     let home = cli.home.unwrap_or_else(default_home);
     let pane = env::var("HERDR_PANE_ID").unwrap_or_default();
-    let call = |method: &str, params: Value| ipc::request(&home, method, params);
+    let call = |method: &str, params: Value| ipc::request(&home, method, &params);
     let message = |method: &str, args: Message| {
         call(
             method,

@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentAction {
     Say,
     Pass,
@@ -40,17 +40,17 @@ pub(crate) fn agent_action(
     sessions: &AgentSessions,
     wake_bot: &dyn Fn(&str),
     action: AgentAction,
-    params: Value,
+    params: &Value,
 ) -> Result<Value> {
-    let pane = need(&params, "paneId")?;
+    let pane = need(params, "paneId")?;
     let bot = store.tx(|repos, _| repos.bots.get(&repos.bots.require_pane_owner(pane)?))?;
     let bot_id = bot.id.as_str();
-    let requested = need(&params, "chatId")?;
+    let requested = need(params, "chatId")?;
     let mut active = sessions.active.lock().unwrap();
     if action == AgentAction::Direct && !active.contains_key(bot_id) {
         let (result, recipients) = store.tx(|repos, events| {
             let dm = repos.chats.open_direct(requested, Some(bot_id), events)?;
-            let entry = message_entry(repos, &dm, &bot, &params)?;
+            let entry = message_entry(repos, &dm, &bot, params)?;
             let entry = repos.append_entry(need(&dm, "id")?, entry, events)?;
             let recipients = repos
                 .inbox
@@ -115,7 +115,7 @@ pub(crate) fn agent_action(
     }
     let (posted_entry, recipients) = store.tx(|repos, events| {
         let chat = repos.chats.get(target)?;
-        let mut entry = message_entry(repos, &chat, &bot, &params)?;
+        let mut entry = message_entry(repos, &chat, &bot, params)?;
         let parent = turn.context.delegation.as_ref();
         let (posted, recipients) = if cross {
             let origin = parent.map_or(turn.chat.as_str(), |link| &link.chat_id);

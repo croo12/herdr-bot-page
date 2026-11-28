@@ -49,7 +49,7 @@ impl Controller<'_> {
         result
     }
 
-    fn agent_action(&self, action: AgentAction, params: Value) -> Result<Value> {
+    fn agent_action(&self, action: AgentAction, params: &Value) -> Result<Value> {
         turns::agent_action(self.store, self.sessions, self.wake_bot, action, params)
     }
 
@@ -200,11 +200,11 @@ impl Controller<'_> {
                 self.sessions,
                 self.user,
                 self.wake_bot,
-                params,
+                &params,
             ),
-            "cli.pass" => self.agent_action(AgentAction::Pass, params),
-            "cli.message" => self.agent_action(AgentAction::Delegate, params),
-            "cli.dm" => self.agent_action(AgentAction::Direct, params),
+            "cli.pass" => self.agent_action(AgentAction::Pass, &params),
+            "cli.message" => self.agent_action(AgentAction::Delegate, &params),
+            "cli.dm" => self.agent_action(AgentAction::Direct, &params),
             "cli.whoami" | "cli.profile" => chats::profile_for_pane(self.store, &params),
             "cli.profileUpdate" => chats::update_profile(
                 self.store,

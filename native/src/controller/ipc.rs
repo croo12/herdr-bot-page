@@ -68,7 +68,7 @@ fn serve_client(
     stream.write_all(b"\n")?;
     Ok(())
 }
-pub fn request(home: &Path, method: &str, params: Value) -> Result<Value> {
+pub fn request(home: &Path, method: &str, params: &Value) -> Result<Value> {
     let endpoint: Value = serde_json::from_slice(
         &fs::read(home.join(ENDPOINT)).context("Open herdr-bot or start herdr-bot serve first")?,
     )?;

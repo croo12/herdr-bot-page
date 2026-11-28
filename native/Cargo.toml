@@ -6,6 +6,8 @@ license = "MIT"
 
 [lints.clippy]
 min_ident_chars = "deny"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -59,6 +59,7 @@ impl ProfileUpdate {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ProfileTarget<'a> {
     Chat(&'a str),
     Pane(&'a str),

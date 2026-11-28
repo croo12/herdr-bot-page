@@ -63,13 +63,13 @@ fn a_room_task_stays_on_its_original_message_across_a_host_restart() {
     let mut invalid = task.clone();
     invalid["assigneeId"] = "outsider".into();
     assert!(engine.call("task.track", invalid).is_err());
-    assert!(ipc::request(home, "task.track", task.clone()).is_err());
+    assert!(ipc::request(home, "task.track", &task).is_err());
     let registered = engine.call("task.track", task.clone()).unwrap();
-    assert_eq!(registered, engine.call("task.track", task.clone()).unwrap());
+    assert_eq!(registered, engine.call("task.track", task).unwrap());
     assert_eq!(registered["id"], message["entryId"]);
     let mut assign = json!({"chatId":room,"entryId":message["entryId"],"previousAssigneeId":null,"assigneeId":"tester","version":null});
     assert!(engine.call("task.run", assign.clone()).is_err());
-    assert!(ipc::request(home, "task.assign", assign.clone()).is_err());
+    assert!(ipc::request(home, "task.assign", &assign).is_err());
     assert!(engine
         .call("task.assign", invalid_assignment(&assign, "outsider"))
         .is_err());
@@ -141,9 +141,9 @@ fn a_room_task_stays_on_its_original_message_across_a_host_restart() {
 
     let run =
         json!({"chatId":room,"entryId":message["entryId"],"assigneeId":"tester","version":null});
-    assert!(ipc::request(home, "task.run", run.clone()).is_err());
+    assert!(ipc::request(home, "task.run", &run).is_err());
     restarted.call("task.run", run.clone()).unwrap();
-    assert!(restarted.call("task.run", run.clone()).is_err());
+    assert!(restarted.call("task.run", run).is_err());
     wait_for(|| home.join("waiting-for-reply").exists());
     let current = restarted.call("task.list", json!({"chatId":room})).unwrap()[0].clone();
     let execution = &current["task"]["execution"];
@@ -172,12 +172,12 @@ fn a_room_task_stays_on_its_original_message_across_a_host_restart() {
         .unwrap();
 
     let mut report = json!({"chatId":room,"entryId":message["entryId"],"attemptId":execution["attemptId"],"outcome":"completed","summary":"Windows build passed","paneId":"w1:p2"});
-    assert!(ipc::request(recovery, "cli.taskReport", report.clone()).is_err());
+    assert!(ipc::request(recovery, "cli.taskReport", &report).is_err());
     report["paneId"] = "w1:p1".into();
-    let done = ipc::request(recovery, "cli.taskReport", report.clone()).unwrap();
+    let done = ipc::request(recovery, "cli.taskReport", &report).unwrap();
     assert_eq!(done["task"]["status"], "completed");
     assert_eq!(
-        ipc::request(recovery, "cli.taskReport", report.clone()).unwrap(),
+        ipc::request(recovery, "cli.taskReport", &report).unwrap(),
         done
     );
     std::fs::write(recovery.join("reply-posted"), "").unwrap();
@@ -206,7 +206,7 @@ fn a_room_task_stays_on_its_original_message_across_a_host_restart() {
     assert!(restarted.call("task.assign", assign.clone()).is_err());
     report["outcome"] = "continue".into();
     report["summary"] = "Ready for review".into();
-    let paused = ipc::request(home, "cli.taskReport", report.clone()).unwrap();
+    let paused = ipc::request(home, "cli.taskReport", &report).unwrap();
     assert_eq!(paused["task"]["execution"]["state"], "paused");
     std::fs::write(home.join("reply-posted"), "").unwrap();
     assign["version"] = paused["task"]["execution"]["version"].clone();
@@ -216,7 +216,7 @@ fn a_room_task_stays_on_its_original_message_across_a_host_restart() {
         reassigned["task"]["execution"]["checkpoint"],
         "Ready for review"
     );
-    assert!(ipc::request(home, "cli.taskReport", report).is_err());
+    assert!(ipc::request(home, "cli.taskReport", &report).is_err());
     restarted
         .call(
             "room.setMembers",

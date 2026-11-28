@@ -19,7 +19,7 @@ pub(crate) struct ProviderOptions {
     pub permission_mode: Option<PermissionMode>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SelectionFor {
     NewBot,
     Relaunch,

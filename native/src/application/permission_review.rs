@@ -12,7 +12,7 @@ pub(crate) fn post_reply(
     sessions: &AgentSessions,
     user: &str,
     wake_bot: &dyn Fn(&str),
-    params: Value,
+    params: &Value,
 ) -> Result<Value> {
     let has_decision = !params["decision"].is_null();
     if params["replyTo"].is_null() {
@@ -20,9 +20,9 @@ pub(crate) fn post_reply(
             bail!("invalid_args: reply to a permission request");
         }
     } else {
-        let ticket = need(&params, "replyTo")?;
+        let ticket = need(params, "replyTo")?;
         if reviews::has_ticket(store, ticket)? || has_decision {
-            return apply_review(store, sessions, user, &params);
+            return apply_review(store, sessions, user, params);
         }
     }
     turns::agent_action(store, sessions, wake_bot, turns::AgentAction::Say, params)

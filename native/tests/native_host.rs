@@ -37,7 +37,7 @@ fn start(home: &Path, fake: &Path) -> Host {
         .spawn()
         .unwrap();
     let host = Host(child);
-    wait(|| ipc::request(home, "host.status", Value::Null).is_ok());
+    wait(|| ipc::request(home, "host.status", &Value::Null).is_ok());
     host
 }
 fn wait(mut ok: impl FnMut() -> bool) {
@@ -67,7 +67,7 @@ fn model_catalog_preserves_the_ipc_shape_for_aliases_and_empty_results() {
     let fake = compile_herdr_fixture(home);
     let _host = start(home, &fake);
     let catalog =
-        |provider| ipc::request(home, "bot.listModels", json!({"provider":provider})).unwrap();
+        |provider| ipc::request(home, "bot.listModels", &json!({"provider":provider})).unwrap();
     let aliases = catalog("claude");
     assert_eq!(aliases["source"], "latest-alias");
     assert!(aliases["models"]
@@ -93,7 +93,7 @@ fn managed_creation_requires_the_models_and_effort_supported_by_each_provider() 
                 if let Some(model) = model {
                     params["model"] = model;
                 }
-                let error = ipc::request(home, method, params.clone()).unwrap_err();
+                let error = ipc::request(home, method, &params).unwrap_err();
                 assert!(
                     error
                         .to_string()
@@ -113,7 +113,7 @@ fn managed_creation_requires_the_models_and_effort_supported_by_each_provider() 
             ("pi", json!("selected"), Value::Null, "model"),
         ] {
             let params = json!({"name":"Reviewer","provider":provider,"model":model,"reasoningEffort":effort,"cwd":home});
-            let error = ipc::request(home, method, params).unwrap_err();
+            let error = ipc::request(home, method, &params).unwrap_err();
             assert!(
                 error
                     .to_string()
@@ -133,10 +133,10 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
     ipc::request(
         home,
         "settings.update",
-        json!({"defaultProvider":"codex","defaultPermissionMode":"ask"}),
+        &json!({"defaultProvider":"codex","defaultPermissionMode":"ask"}),
     )
     .unwrap();
-    let defaults = ipc::request(home, "bot.defaults", Value::Null).unwrap();
+    let defaults = ipc::request(home, "bot.defaults", &Value::Null).unwrap();
     assert_eq!(defaults["provider"], "codex");
     assert_eq!(defaults["permissionMode"], "ask");
     for method in ["bot.create", "bot.quickCreate"] {
@@ -148,7 +148,7 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
         ] {
             let mut request = json!({"provider":"pi", "name":"Reviewer", "cwd":home});
             request[field] = value;
-            let error = ipc::request(home, method, request).unwrap_err();
+            let error = ipc::request(home, method, &request).unwrap_err();
             assert!(
                 error.to_string().contains("invalid_args"),
                 "{field}: {error}"
@@ -159,18 +159,18 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
             if let Some(value) = provider {
                 request["provider"] = value;
             }
-            let error = ipc::request(home, method, request).unwrap_err();
+            let error = ipc::request(home, method, &request).unwrap_err();
             assert!(error.to_string().contains("missing provider"), "{error}");
         }
     }
     let room_request = json!({"name":"Team","memberIds":[],"requestId":"quick"});
-    let room = ipc::request(home, "room.create", room_request.clone()).unwrap();
+    let room = ipc::request(home, "room.create", &room_request).unwrap();
     assert_eq!(room["chat"]["kind"], "room");
     let params = json!({"id":"tester","adoptPaneId":"w1:p1","provider":"codex","cwd":"ignored","requestId":"quick","locale":"en",
         "title":"Reviewer","description":"Review changes","avatarColor":"violet","avatarShape":"circle"});
-    let error = ipc::request(home, "bot.create", params.clone()).unwrap_err();
+    let error = ipc::request(home, "bot.create", &params).unwrap_err();
     assert!(error.to_string().contains("missing name"), "{error}");
-    let call = || ipc::request(home, "bot.quickCreate", params.clone()).unwrap();
+    let call = || ipc::request(home, "bot.quickCreate", &params).unwrap();
     let profile = call()["chat"].clone();
     assert_eq!(profile["id"], "tester");
     assert_eq!(profile["name"], "pi");
@@ -185,13 +185,13 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
     assert_eq!(profile["avatarShape"], "circle");
     assert_eq!(call()["chat"]["id"], profile["id"]);
     assert_eq!(
-        ipc::request(home, "room.create", room_request).unwrap(),
+        ipc::request(home, "room.create", &room_request).unwrap(),
         room
     );
     let edited = ipc::request(
         home,
         "cli.profileUpdate",
-        json!({"paneId":"w1:p1","title":"Lead","avatarShape":null}),
+        &json!({"paneId":"w1:p1","title":"Lead","avatarShape":null}),
     )
     .unwrap();
     assert_eq!(edited["title"], "Lead");
@@ -199,16 +199,16 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
     assert_eq!(edited["avatarShape"], Value::Null);
     assert_eq!(edited["avatarColor"], "violet");
     assert_eq!(edited["bot"]["paneId"], "w1:p1");
-    let direct = ipc::request(home, "chat.openDirect", json!({"botId":"tester"})).unwrap();
+    let direct = ipc::request(home, "chat.openDirect", &json!({"botId":"tester"})).unwrap();
     // A later delivery to the same bot runs after every greeting queued by the two calls.
     ipc::request(
         home,
         "message.send",
-        json!({"chatId":direct["id"],"text":"After the greeting"}),
+        &json!({"chatId":direct["id"],"text":"After the greeting"}),
     )
     .unwrap();
     wait(|| {
-        let page = ipc::request(home, "transcript.page", json!({"chatId":direct["id"]})).unwrap();
+        let page = ipc::request(home, "transcript.page", &json!({"chatId":direct["id"]})).unwrap();
         let replies: Vec<_> = page["entries"]
             .as_array()
             .unwrap()
@@ -242,7 +242,7 @@ fn each_bot_discovers_its_own_direct_messages_after_a_host_restart() {
     }
     // Both bots are busy doing work outside this host. No turn can consume the deliveries.
     std::fs::write(home.join("delayed-stage"), "working").unwrap();
-    let call = |method, params| ipc::request(home, method, params).unwrap();
+    let call = |method, params| ipc::request(home, method, &params).unwrap();
     let dm = call("chat.openDirect", json!({"botId":"tester"}));
     let sent = call(
         "message.send",
@@ -264,7 +264,7 @@ fn each_bot_discovers_its_own_direct_messages_after_a_host_restart() {
         call("chat.openDirect", json!({"botId":"peer","paneId":"w1:p1"}))["id"],
         pair["chatId"]
     );
-    assert!(ipc::request(home, "transcript.page", json!({"chatId":pair["chatId"]})).is_err());
+    assert!(ipc::request(home, "transcript.page", &json!({"chatId":pair["chatId"]})).is_err());
     assert!(call("chat.list", Value::Null)
         .as_array()
         .unwrap()
@@ -281,7 +281,7 @@ fn each_bot_discovers_its_own_direct_messages_after_a_host_restart() {
     assert_eq!(rows[1]["chatId"], pair["chatId"]);
     assert_eq!(rows[1]["author"]["id"], "peer");
     assert_eq!(rows[1]["text"], "from the peer");
-    assert!(ipc::request(home, "cli.inbox", json!({"paneId":"unregistered"})).is_err());
+    assert!(ipc::request(home, "cli.inbox", &json!({"paneId":"unregistered"})).is_err());
     std::fs::remove_file(home.join("delayed-stage")).unwrap();
     wait(|| {
         call("cli.inbox", json!({"paneId":"w1:p1"}))
@@ -312,7 +312,7 @@ fn bot_subscribers_run_independently_in_one_room_and_serialize_across_their_chat
     for (bot, pane) in [("tester", "w1:p1"), ("peer", "w1:p2")] {
         cli(home, &["bot", "adopt", pane, bot]);
     }
-    let call = |method, params| ipc::request(home, method, params).unwrap();
+    let call = |method, params| ipc::request(home, method, &params).unwrap();
     let room = call(
         "room.create",
         json!({"name":"Build","memberIds":["tester","peer"]}),
@@ -376,7 +376,7 @@ fn room_reply_wakes_the_requesting_bot_and_stays_in_the_original_thread() {
     for (bot, pane) in [("tester", "w1:p1"), ("peer", "w1:p2")] {
         cli(home, &["bot", "adopt", pane, bot]);
     }
-    let call = |method, params| ipc::request(home, method, params).unwrap();
+    let call = |method, params| ipc::request(home, method, &params).unwrap();
     let room = call(
         "room.create",
         json!({"name":"Packaging","memberIds":["tester","peer"]}),
@@ -413,11 +413,11 @@ fn stalled_prompt_keeps_the_original_turn_until_start_or_reply_is_confirmed() {
         ipc::request(
             &home,
             "message.send",
-            json!({"chatId":"tester","text":"simulate stalled turn"}),
+            &json!({"chatId":"tester","text":"simulate stalled turn"}),
         )
         .unwrap();
         let finished = || {
-            ipc::request(&home, "host.status", Value::Null).unwrap()["runningChatIds"] == json!([])
+            ipc::request(&home, "host.status", &Value::Null).unwrap()["runningChatIds"] == json!([])
         };
         let start_wait = home.join("waiting-for-start");
         wait(|| start_wait.exists() || finished());
@@ -432,7 +432,7 @@ fn stalled_prompt_keeps_the_original_turn_until_start_or_reply_is_confirmed() {
                 let response = ipc::request(
                     &home,
                     "cli.pass",
-                    json!({"paneId":"w1:p1","chatId":"tester"}),
+                    &json!({"paneId":"w1:p1","chatId":"tester"}),
                 )
                 .unwrap();
                 assert_eq!(response["passed"], true);
@@ -441,7 +441,7 @@ fn stalled_prompt_keeps_the_original_turn_until_start_or_reply_is_confirmed() {
                 ipc::request(
                     &home,
                     "cli.say",
-                    json!({"paneId":"w1:p1","chatId":"tester","text":"late reply"}),
+                    &json!({"paneId":"w1:p1","chatId":"tester","text":"late reply"}),
                 )
                 .unwrap();
             }
@@ -449,7 +449,7 @@ fn stalled_prompt_keeps_the_original_turn_until_start_or_reply_is_confirmed() {
         }
         std::fs::write(home.join("reply-posted"), "").unwrap();
         wait(finished);
-        let page = ipc::request(&home, "transcript.page", json!({"chatId":"tester"})).unwrap();
+        let page = ipc::request(&home, "transcript.page", &json!({"chatId":"tester"})).unwrap();
         let entries = page["entries"].as_array().unwrap();
         match scenario {
             "late-start" => assert_eq!(entries.len(), 1, "{entries:?}"),
@@ -483,35 +483,35 @@ fn cli_and_desktop_contract_share_turns_events_and_durable_history() {
     .unwrap();
     let id = room["chat"]["id"].as_str().unwrap();
     let params = json!({"chatId":id,"clientNonce":"same-request","text":"hello"});
-    let first = ipc::request(&home, "message.send", params.clone()).unwrap();
-    assert_eq!(ipc::request(&home, "message.send", params).unwrap(), first);
+    let first = ipc::request(&home, "message.send", &params).unwrap();
+    assert_eq!(ipc::request(&home, "message.send", &params).unwrap(), first);
     wait(|| cli(&home, &["read", id]).contains("native-reply 안녕하세요"));
     wait(|| {
-        ipc::request(&home, "host.status", Value::Null).unwrap()["runningChatIds"] == json!([])
+        ipc::request(&home, "host.status", &Value::Null).unwrap()["runningChatIds"] == json!([])
     });
     let entries =
-        ipc::request(&home, "transcript.page", json!({"chatId":id})).unwrap()["entries"].clone();
+        ipc::request(&home, "transcript.page", &json!({"chatId":id})).unwrap()["entries"].clone();
     assert_eq!(entries.as_array().unwrap().len(), 2);
     let entry = &entries[1]["id"];
     let reaction = ipc::request(
         &home,
         "message.react",
-        json!({"chatId":id,"entryId":entry,"emoji":"👍"}),
+        &json!({"chatId":id,"entryId":entry,"emoji":"👍"}),
     )
     .unwrap();
     assert_eq!(reaction["entry"]["reactions"][0]["emoji"], "👍");
-    let hits = ipc::request(&home, "message.search", json!({"query":"안녕"})).unwrap();
+    let hits = ipc::request(&home, "message.search", &json!({"query":"안녕"})).unwrap();
     assert_eq!(hits[0]["entryId"], *entry);
     let outsider = ipc::request(
         &home,
         "cli.say",
-        json!({"paneId":"w1:p1","chatId":id,"text":"late"}),
+        &json!({"paneId":"w1:p1","chatId":id,"text":"late"}),
     );
     assert!(outsider.is_err());
     let denied = ipc::request(
         &home,
         "prompt.answer",
-        json!({"signature":"private-marker"}),
+        &json!({"signature":"private-marker"}),
     );
     assert!(denied
         .unwrap_err()
@@ -537,7 +537,7 @@ fn cli_and_desktop_contract_share_turns_events_and_durable_history() {
     let _restart = start(&home, &fake);
     assert!(cli(&home, &["read", id]).contains("native-reply 안녕하세요"));
     assert_eq!(
-        ipc::request(&home, "host.status", Value::Null).unwrap()["bots"],
+        ipc::request(&home, "host.status", &Value::Null).unwrap()["bots"],
         1
     );
     // A delivered prompt can outlive several Herdr status waits. Its bot can
@@ -545,27 +545,27 @@ fn cli_and_desktop_contract_share_turns_events_and_durable_history() {
     ipc::request(
         &home,
         "message.send",
-        json!({"chatId":"tester","clientNonce":"delayed","text":"simulate delayed turn"}),
+        &json!({"chatId":"tester","clientNonce":"delayed","text":"simulate delayed turn"}),
     )
     .unwrap();
     wait(|| home.join("waiting-for-reply").exists());
-    let dm = ipc::request(&home, "chat.openDirect", json!({"botId":"tester"})).unwrap();
+    let dm = ipc::request(&home, "chat.openDirect", &json!({"botId":"tester"})).unwrap();
     assert_ne!(dm["id"], "tester");
     assert_eq!(
-        ipc::request(&home, "host.status", Value::Null).unwrap()["runningChatIds"],
+        ipc::request(&home, "host.status", &Value::Null).unwrap()["runningChatIds"],
         json!([dm["id"]])
     );
     ipc::request(
         &home,
         "cli.say",
-        json!({"paneId":"w1:p1","chatId":"tester","text":"finished after approval"}),
+        &json!({"paneId":"w1:p1","chatId":"tester","text":"finished after approval"}),
     )
     .unwrap();
     std::fs::write(home.join("reply-posted"), "").unwrap();
     wait(|| {
-        ipc::request(&home, "host.status", Value::Null).unwrap()["runningChatIds"] == json!([])
+        ipc::request(&home, "host.status", &Value::Null).unwrap()["runningChatIds"] == json!([])
     });
-    let transcript = ipc::request(&home, "transcript.page", json!({"chatId":"tester"})).unwrap();
+    let transcript = ipc::request(&home, "transcript.page", &json!({"chatId":"tester"})).unwrap();
     let entries = transcript["entries"].as_array().unwrap();
     assert!(entries
         .iter()
