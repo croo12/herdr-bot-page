@@ -492,6 +492,31 @@ fn bot_subscribers_run_independently_in_one_room_and_serialize_across_their_chat
 }
 
 #[test]
+fn requester_can_reply_to_the_original_dm_during_the_turn_that_asked_a_peer() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let fake = compile_herdr_fixture(home);
+    std::fs::write(home.join("two-bots"), "").unwrap();
+    let _host = start(home, &fake);
+    for (bot, pane) in [("tester", "w1:p1"), ("peer", "w1:p2")] {
+        cli(home, &["bot", "adopt", pane, bot]);
+    }
+    let dm = ipc::request(home, "chat.openDirect", &json!({"botId":"tester"})).unwrap();
+    let chat = dm["id"].as_str().unwrap();
+    let sent = ipc::request(
+        home,
+        "message.send",
+        &json!({"chatId":chat,"text":"Ask peer about signing"}),
+    )
+    .unwrap();
+    let entries = || {
+        ipc::request(home, "transcript.page", &json!({"chatId":chat})).unwrap()["entries"].clone()
+    };
+    wait(|| entries()[1]["message"]["content"] == "I asked peer about signing.");
+    assert_eq!(entries()[1]["replyTo"], sent["entryId"]);
+}
+
+#[test]
 fn room_reply_wakes_the_requesting_bot_and_stays_in_the_original_thread() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();

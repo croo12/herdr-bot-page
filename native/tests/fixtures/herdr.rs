@@ -93,6 +93,11 @@ fn main() {
                 };
                 let parent = prompt.split_once("say --reply-to ").unwrap().1.split_whitespace().next().unwrap();
                 invoke.args(["say", "--reply-to", parent, target, response]);
+            } else if prompt.contains("Current request:\nAsk peer about signing\n") {
+                let asked = Command::new(invoke.get_program()).env("HERDR_PANE_ID", &args[2])
+                    .args(["message", "peer", "Is the build signed?"]).output().unwrap();
+                assert!(asked.status.success());
+                invoke.args(["say", target, "I asked peer about signing."]);
             } else if let Some(report) = prompt.lines().find(|line| line.starts_with("task-report ")) {
                 assert!(prompt.contains("Completion criteria: Windows build passes"));
                 if prompt.contains("Previous checkpoint: Build fixed; verify on Windows") {

@@ -149,7 +149,10 @@ pub(crate) fn agent_action(
         let reply_to = if returning {
             destination.and_then(|address| address.message_id.as_deref())
         } else if !cross
-            && (turn.context.requester.is_some() || destination.is_some() || parent.is_some())
+            && (turn.asked_peer
+                || turn.context.requester.is_some()
+                || destination.is_some()
+                || parent.is_some())
         {
             turn.context.message_id.as_deref()
         } else {
