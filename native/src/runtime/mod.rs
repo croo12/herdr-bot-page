@@ -9,10 +9,10 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use fs2::FileExt;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{HashMap, VecDeque},
     env,
     fs::{self, File},
     path::{Path, PathBuf},
@@ -61,7 +61,7 @@ impl Engine {
             .or_else(|_| env::var("USER"))
             .unwrap_or("user".into());
         let engine = Arc::new(Self {
-            store: Store::open(&home, emit)?,
+            store: Store::open(&home, move |event| emit(event.into()))?,
             request_log: RequestLog::new(&home),
             sessions: AgentSessions::new(herdr),
             home,
@@ -107,27 +107,8 @@ impl Engine {
                     },
                 )
             },
-            host_status: &|| self.host_status(),
         }
         .call_from(source, method, params)
-    }
-
-    fn host_status(&self) -> Result<Value> {
-        self.store.tx(|repos, _| {
-            let chats = repos.chats.list()?;
-            let bots = chats.iter().filter(|chat| chat["kind"] == "bot").count();
-            // The status API includes scheduled chats even before a newly woken bot claims its message.
-            let mut running: BTreeSet<_> = repos.inbox.scheduled_chats()?.into_iter().collect();
-            for chat in &chats {
-                if chat["kind"] != "bot" && chat["isRunning"] == true {
-                    running.insert(crate::domain::need(chat, "id")?.to_owned());
-                }
-            }
-            Ok(json!({
-                "home": self.home, "session": self.sessions.herdr.session, "bots": bots,
-                "rooms": chats.iter().filter(|chat|chat["kind"]=="room").count(), "runningChatIds": running
-            }))
-        })
     }
 }
 fn same_file_contents(source: &Path, destination: &Path) -> Result<bool> {

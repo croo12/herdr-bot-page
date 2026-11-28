@@ -1,4 +1,4 @@
-use super::{ChatSnapshot, Events};
+use super::{ChatSnapshot, Events, StoreChange};
 use crate::domain::participant::Participant;
 use crate::domain::{channel::Channel, need};
 use anyhow::anyhow;
@@ -96,20 +96,30 @@ impl<'db> Chats<'db> {
     pub(crate) fn new(db: &'db Connection) -> Self {
         Self { db }
     }
-    pub(crate) fn list(&self) -> Result<Vec<Value>> {
-        let mut statement = self
-            .db
-            .prepare("SELECT data FROM bots UNION ALL SELECT data FROM chats")?;
-        let rows = statement
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(rows)
+    pub(crate) fn room_count(&self) -> Result<usize> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM chats WHERE data->>'$.kind'='room'",
+            [],
+            |row| row.get(0),
+        )?)
     }
-    pub(crate) fn visible_list(&self) -> Result<Vec<Value>> {
+    pub(crate) fn visible_snapshots(&self) -> Result<Vec<ChatSnapshot>> {
         let mut query = self.db.prepare(
             "SELECT data FROM user_bot_profiles UNION ALL SELECT data FROM user_channels",
         )?;
-        let rows = query.query_map([], |row| row.get(0))?;
+        let rows = query.query_map([], |row| Ok(ChatSnapshot(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // Include scheduled conversations before a worker has claimed their first message.
+    pub(crate) fn running_ids(&self) -> Result<Vec<String>> {
+        let mut query = self.db.prepare(
+            "SELECT id FROM chats WHERE json_type(data,'$.isRunning')='true'
+             UNION SELECT chat FROM inbox WHERE state IN ('queued','working')
+               OR (state='pending' AND available<=? AND depth<=2)
+             ORDER BY 1",
+        )?;
+        let rows = query.query_map([crate::domain::now()], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -121,14 +131,16 @@ impl<'db> Chats<'db> {
             })?)
     }
     pub(crate) fn notify_list_changed(&self, events: &mut Events) -> Result<()> {
-        events.record("chat.listChanged", Value::Array(self.visible_list()?));
+        events
+            .pending
+            .push(StoreChange::ChatListChanged(self.visible_snapshots()?));
         Ok(())
     }
 
-    pub(crate) fn get(&self, id: &str) -> Result<Value> {
+    pub(super) fn get(&self, id: &str) -> Result<Value> {
         self.find(id)?.ok_or_else(|| anyhow!("unknown_chat: {id}"))
     }
-    pub(crate) fn find(&self, id: &str) -> Result<Option<Value>> {
+    pub(super) fn find(&self, id: &str) -> Result<Option<Value>> {
         Ok(self
             .db
             .query_row(
@@ -144,7 +156,7 @@ impl<'db> Chats<'db> {
             [id], |row| row.get(0),
         )?)
     }
-    pub(crate) fn save(&self, chat: &Value) -> Result<()> {
+    pub(super) fn save(&self, chat: &Value) -> Result<()> {
         if chat["kind"] == "bot" {
             return super::Bots::new(self.db).save_record(chat);
         }
@@ -154,7 +166,7 @@ impl<'db> Chats<'db> {
         )?;
         Ok(())
     }
-    pub(crate) fn save_changed(&self, chat: &Value, events: &mut Events) -> Result<()> {
+    pub(super) fn save_changed(&self, chat: &Value, events: &mut Events) -> Result<()> {
         self.save(chat)?;
         self.publish_change(ChatSnapshot(chat.clone()), events)?;
         Ok(())
@@ -174,7 +186,7 @@ impl<'db> Chats<'db> {
             {
                 chat.0["bot"]["pendingPrompt"] = Value::Null;
             }
-            events.record("chat.changed", chat.0.clone());
+            events.pending.push(StoreChange::ChatChanged(chat.clone()));
         }
         Ok(chat)
     }

@@ -10,6 +10,10 @@ test("desktop depends on native and the engine has no local crate dependencies",
       "metadata", "--format-version", "1", "--no-deps", "--locked", "--manifest-path", manifest,
     ], { encoding: "utf8" }));
     const pkg = metadata.packages.find(item => relative(".", dirname(item.manifest_path)) === directory);
+    if (directory === "desktop") {
+      assert.ok(!pkg.dependencies.some(item => item.name === "rusqlite" && item.kind === null),
+        "desktop must access SQLite through the native storage layer");
+    }
     const dependencies = pkg.dependencies.filter(item => item.path)
       .map(item => relative(".", item.path).split(sep).join("/"));
     assert.deepEqual([...new Set(dependencies)].sort(), allowed, `${manifest} local crate dependencies: ${dependencies}`);

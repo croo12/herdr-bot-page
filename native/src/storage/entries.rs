@@ -1,4 +1,4 @@
-use super::{Events, Repositories, Store};
+use super::{EntrySnapshot, Events, Repositories, Store, StoreChange};
 use crate::domain::participant::Participant;
 use crate::domain::{id, now};
 use anyhow::Result;
@@ -22,7 +22,7 @@ fn record_latest_entry(chat: &mut Value, entry: &Value) {
 }
 
 impl Repositories<'_> {
-    pub(crate) fn append_entry(
+    pub(super) fn append_entry(
         &self,
         chat_id: &str,
         entry: Value,
@@ -47,15 +47,15 @@ impl Repositories<'_> {
         self.transcript.insert(chat_id, seq, &entry)?;
         record_latest_entry(&mut chat, &entry);
         if super::channel_members::visible_to(&chat, &Participant::User) {
-            events.record(
-                "transcript.entryAppended",
-                json!({"chatId":chat_id,"entry":entry}),
-            );
+            events.pending.push(StoreChange::EntryAppended {
+                chat_id: chat_id.to_owned(),
+                entry: EntrySnapshot(entry.clone()),
+            });
         }
         self.chats.save_changed(&chat, events)?;
         Ok(entry)
     }
-    pub(crate) fn update_entry(
+    pub(super) fn update_entry(
         &self,
         chat_id: &str,
         entry: &Value,
@@ -63,10 +63,10 @@ impl Repositories<'_> {
     ) -> Result<()> {
         self.transcript.update(chat_id, entry)?;
         if self.chats.snapshot(chat_id)?.visible_to(&Participant::User) {
-            events.record(
-                "transcript.entryUpdated",
-                json!({"chatId":chat_id,"entry":entry}),
-            );
+            events.pending.push(StoreChange::EntryUpdated {
+                chat_id: chat_id.to_owned(),
+                entry: EntrySnapshot(entry.clone()),
+            });
         }
         Ok(())
     }

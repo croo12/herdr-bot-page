@@ -4,9 +4,13 @@ use std::{
     path::Path,
 };
 use syn::{
+    ext::IdentExt,
     visit::{self, Visit},
     ItemMod, ItemUse, UseTree,
 };
+
+#[path = "architecture/data_boundaries.rs"]
+mod data_boundaries;
 
 // Each pair is one reviewed dependency direction. Removing the last use also
 // requires removing that allowance, so a former cycle can't silently return.
@@ -81,36 +85,49 @@ impl References {
             self.targets.insert(target);
         }
     }
+}
 
-    fn use_tree(&mut self, tree: &UseTree, prefix: &mut Vec<String>) {
-        let leaf = match tree {
+fn imports(tree: &UseTree) -> Vec<(Vec<String>, String)> {
+    fn collect(tree: &UseTree, prefix: &mut Vec<String>, result: &mut Vec<(Vec<String>, String)>) {
+        let (leaf, alias) = match tree {
             UseTree::Path(path) => {
-                prefix.push(path.ident.to_string());
-                self.use_tree(&path.tree, prefix);
+                prefix.push(path.ident.unraw().to_string());
+                collect(&path.tree, prefix, result);
                 prefix.pop();
                 return;
             }
             UseTree::Group(group) => {
                 for child in &group.items {
-                    self.use_tree(child, prefix);
+                    collect(child, prefix, result);
                 }
                 return;
             }
-            UseTree::Glob(_) => "*".into(),
-            UseTree::Name(name) => name.ident.to_string(),
-            UseTree::Rename(rename) => rename.ident.to_string(),
+            UseTree::Glob(_) => ("*".into(), None),
+            UseTree::Name(name) => (name.ident.unraw().to_string(), None),
+            UseTree::Rename(rename) => (
+                rename.ident.unraw().to_string(),
+                Some(rename.rename.unraw().to_string()),
+            ),
         };
-        prefix.push(leaf);
-        self.record(prefix);
-        prefix.pop();
+        let mut path = prefix.clone();
+        if leaf != "self" || path.is_empty() {
+            path.push(leaf);
+        }
+        let binding = alias.unwrap_or_else(|| path.last().unwrap().clone());
+        result.push((path, binding));
     }
+    let mut result = Vec::new();
+    collect(tree, &mut Vec::new(), &mut result);
+    result
 }
 
 impl<'ast> Visit<'ast> for References {
     fn visit_visibility(&mut self, _: &'ast syn::Visibility) {} // pub(crate) is not a dependency.
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
-        self.use_tree(&item.tree, &mut Vec::new());
+        for (path, _) in imports(&item.tree) {
+            self.record(&path);
+        }
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
@@ -139,12 +156,12 @@ impl<'ast> Visit<'ast> for References {
 type Edges = BTreeMap<(String, String), BTreeSet<String>>;
 
 // Macro bodies can contain paths that syn's AST visitor does not traverse.
-fn references_serde_json(tokens: proc_macro2::TokenStream) -> bool {
+fn mentions(tokens: proc_macro2::TokenStream, name: &str) -> bool {
     use proc_macro2::TokenTree;
 
     tokens.into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == "serde_json" || ident == "r#serde_json",
-        TokenTree::Group(group) => references_serde_json(group.stream()),
+        TokenTree::Ident(ident) => ident == name || syn::ext::IdentExt::unraw(&ident) == name,
+        TokenTree::Group(group) => mentions(group.stream(), name),
         _ => false,
     })
 }
@@ -153,10 +170,7 @@ fn inspect(directory: &Path, root: &Path, edges: &mut Edges, errors: &mut Vec<St
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
         let relative = path.strip_prefix(root).unwrap();
-        if relative == Path::new("bin") && path.is_dir() {
-            continue;
-        } // CLI is a separate crate target.
-        if directory == root && relative != Path::new("lib.rs") {
+        if directory == root && relative != Path::new("lib.rs") && relative != Path::new("bin") {
             let name = if path.is_dir() {
                 path.file_name()
             } else if path.extension().is_some_and(|extension| extension == "rs") {
@@ -192,16 +206,28 @@ fn inspect(directory: &Path, root: &Path, edges: &mut Edges, errors: &mut Vec<St
                 ..References::default()
             };
             let source = fs::read_to_string(&path).unwrap();
+            let tokens: proc_macro2::TokenStream = source.parse().unwrap();
+            let file =
+                syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            if !relative.starts_with("storage")
+                && data_boundaries::CrateUse::in_items(&file.items, "rusqlite", false)
+            {
+                errors.push(format!(
+                    "keep rusqlite in storage: native/src/{}",
+                    relative.display()
+                ));
+            }
+            if relative.starts_with("bin") {
+                continue; // The CLI shares the SQLite rule, but is a separate crate target.
+            }
             if refs.module.first().is_some_and(|root| root == "modules")
-                && references_serde_json(source.parse().unwrap())
+                && mentions(tokens, "serde_json")
             {
                 errors.push(format!(
                     "use a typed interface instead of serde_json in native/src/{}",
                     relative.display()
                 ));
             }
-            let file =
-                syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             if relative == Path::new("lib.rs") {
                 for item in &file.items {
                     let syn::Item::Mod(module) = item else {

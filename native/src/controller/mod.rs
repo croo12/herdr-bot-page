@@ -1,5 +1,6 @@
 mod create_bot;
 mod create_room;
+mod events;
 pub mod ipc;
 mod profile;
 mod relaunch_bot;
@@ -22,6 +23,20 @@ impl From<turns::ActionResult> for Value {
                 json!({ "chatId": chat_id, "entryId": entry_id })
             }
         }
+    }
+}
+
+impl From<crate::storage::InboxMessage> for Value {
+    fn from(item: crate::storage::InboxMessage) -> Self {
+        let author = item.author.map(|author| {
+            let mut fields = json!({"id": author.id});
+            if let Some(name) = author.name {
+                fields["name"] = name.into();
+            }
+            fields
+        });
+        json!({"chatId": item.chat_id, "messageId": item.message_id, "author": author,
+               "text": item.text, "state": item.state})
     }
 }
 
@@ -54,7 +69,6 @@ pub(crate) struct Controller<'a> {
     pub request_log: &'a RequestLog,
     pub wake_bot: &'a dyn Fn(&str),
     pub enqueue_greeting: &'a dyn Fn(&str, &str, ChatJob),
-    pub host_status: &'a dyn Fn() -> Result<Value>,
 }
 impl Controller<'_> {
     pub(crate) fn call_from(&self, source: Source, method: &str, params: Value) -> Result<Value> {
@@ -98,7 +112,9 @@ impl Controller<'_> {
     }
 
     fn bot_profile_response(&self, bot_id: &BotId) -> Result<Value> {
-        let profile = self.store.tx(|repos, _| repos.chats.get(bot_id.as_str()))?;
+        let profile = self
+            .store
+            .tx(|repos, _| repos.chats.snapshot(bot_id.as_str()))?;
         Ok(json!({"chat": profile}))
     }
 
@@ -118,7 +134,15 @@ impl Controller<'_> {
         }
         match method {
             "identity.get" => Ok(json!({"userName":self.user})),
-            "host.status" => (self.host_status)(),
+            "host.status" => self.store.tx(|repos, _| {
+                Ok(json!({
+                    "home": self.sessions.herdr.home,
+                    "session": self.sessions.herdr.session,
+                    "bots": repos.bots.count()?,
+                    "rooms": repos.chats.room_count()?,
+                    "runningChatIds": repos.chats.running_ids()?,
+                }))
+            }),
             "directory.list" => paths::directory(string_field(&params, "path")),
             "settings.get" => Ok(json!(settings::get_settings(self.store)?)),
             "settings.update" => {
@@ -164,7 +188,9 @@ impl Controller<'_> {
                 if let Some(message) = params["retry"].as_str() {
                     repos.inbox.resolve(id, message, true)?;
                 }
-                Ok(json!(repos.inbox.list(id)?))
+                Ok(Value::Array(
+                    repos.inbox.list(id)?.into_iter().map(Value::from).collect(),
+                ))
             }),
             "chat.list" | "chat.search" => Ok(json!(chats::find_chats(
                 self.store,

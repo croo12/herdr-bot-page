@@ -37,6 +37,11 @@ pub(crate) struct Bots<'db> {
 }
 
 impl<'db> Bots<'db> {
+    pub(crate) fn count(&self) -> Result<usize> {
+        Ok(self
+            .db
+            .query_row("SELECT count(*) FROM bots", [], |row| row.get(0))?)
+    }
     pub(crate) fn new(db: &'db Connection) -> Self {
         Self { db }
     }

@@ -144,7 +144,7 @@ mod tests {
             chats.save(&legacy)?;
             chats.save(&json!({"id":"tester","kind":"bot","name":"Last"}))?;
             chats.save_changed(&legacy, events)?;
-            assert_eq!(events.pending.last().unwrap().1["name"], "Last");
+            assert!(matches!(events.pending.last(), Some(crate::storage::StoreChange::ChatChanged(chat)) if chat.name() == "Last"));
             chats.archive_direct(chats.snapshot(id)?, events)?;
             chats.delete("tester")?;
             chats.save(&json!({"id":"tester","kind":"bot","name":"Replacement"}))?;

@@ -42,21 +42,21 @@ impl<'db> Transcript<'db> {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn insert(&self, chat: &str, seq: i64, entry: &Value) -> Result<()> {
+    pub(super) fn insert(&self, chat: &str, seq: i64, entry: &Value) -> Result<()> {
         self.db.execute(
             "INSERT INTO entries VALUES(?,?,?)",
             params![chat, seq, entry],
         )?;
         Ok(())
     }
-    pub(crate) fn update(&self, chat: &str, entry: &Value) -> Result<()> {
+    pub(super) fn update(&self, chat: &str, entry: &Value) -> Result<()> {
         self.db.execute(
             "UPDATE entries SET data=? WHERE chat=? AND seq=?",
             params![entry, chat, entry["seq"]],
         )?;
         Ok(())
     }
-    pub(crate) fn by_id(&self, chat: &str, id: &str) -> Result<Value> {
+    pub(super) fn by_id(&self, chat: &str, id: &str) -> Result<Value> {
         Ok(self.db.query_row(
             "SELECT data FROM entries WHERE chat=? AND json_extract(data,'$.id')=?",
             [chat, id],

@@ -20,11 +20,13 @@ use bots::Bots;
 pub(crate) use bots::{BotSession, RegisteredBot};
 pub(crate) use chats::Chats;
 use inbox::Inbox;
+pub(crate) use inbox::InboxMessage;
 use prompts::Prompts;
 use reviews::Reviews;
 pub(crate) use reviews::{AssignedReview, UnassignedReview};
 use rusqlite::Connection;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::Value;
 use settings::Settings;
 use std::{
     path::Path,
@@ -36,26 +38,40 @@ use std::{
 use tasks::Tasks;
 use transcript::Transcript;
 
+pub(crate) enum StoreChange {
+    ChatChanged(ChatSnapshot),
+    ChatListChanged(Vec<ChatSnapshot>),
+    EntryAppended {
+        chat_id: String,
+        entry: EntrySnapshot,
+    },
+    EntryUpdated {
+        chat_id: String,
+        entry: EntrySnapshot,
+    },
+}
+
+pub(crate) struct CommittedEvent {
+    pub seq: u64,
+    pub change: StoreChange,
+}
+
 /// Changes are published in insertion order only after their transaction commits.
 #[derive(Default)]
 pub(crate) struct Events {
-    pending: Vec<(&'static str, Value)>,
+    pending: Vec<StoreChange>,
 }
-
-impl Events {
-    fn record(&mut self, kind: &'static str, payload: Value) {
-        self.pending.push((kind, payload));
-    }
-}
-
 pub(crate) struct Store {
     db: Database,
     sequence: AtomicU64,
-    emit: Box<dyn Fn(Value) + Send + Sync>,
+    emit: Box<dyn Fn(CommittedEvent) + Send + Sync>,
 }
 
 impl Store {
-    pub(crate) fn open(home: &Path, emit: impl Fn(Value) + Send + Sync + 'static) -> Result<Self> {
+    pub(crate) fn open(
+        home: &Path,
+        emit: impl Fn(CommittedEvent) + Send + Sync + 'static,
+    ) -> Result<Self> {
         Ok(Self {
             db: Database::open(home)?,
             sequence: AtomicU64::new(0),
@@ -68,9 +84,9 @@ impl Store {
         work: impl FnOnce(&Repositories, &mut Events) -> Result<Output>,
     ) -> Result<Output> {
         self.db.transaction(work, |events| {
-            for (kind, payload) in events.pending {
+            for change in events.pending {
                 let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-                (self.emit)(json!({"seq":seq,"type":kind,"payload":payload}));
+                (self.emit)(CommittedEvent { seq, change });
             }
         })
     }
@@ -254,7 +270,7 @@ mod tests {
             let message=repos.append_entry("r",json!({"kind":"message","content":"@같은이름","richText":rich.to_string()}),events)?;
             repos.inbox.deliver(&ChatSnapshot(room),&message,MessageSource::User,0)?;
             assert!(repos.inbox.list("a")?.is_empty());
-            assert_eq!(repos.inbox.list("b")?[0]["messageId"],message["id"]);
+            assert_eq!(repos.inbox.list("b")?[0].message_id,message["id"].as_str().unwrap());
             repos.inbox.keep_members("r", &["a".to_owned()])?;
             assert!(repos.inbox.list("b")?.is_empty());
             Ok(())
@@ -280,7 +296,7 @@ mod tests {
             assert_eq!(post(&room,&question["id"],"@alice the build passed")?,1);
             assert_eq!(post(&room,&question["id"],"@carol please review")?,2);
             assert_eq!(post(&room,&Value::Null,"General update")?,0);
-            let own_reply = repos.inbox.list("alice")?[0]["messageId"].clone();
+            let own_reply = json!(repos.inbox.list("alice")?[0].message_id);
             assert_eq!(post(&room,&own_reply,"Correction")?,0);
             room.set_bot_members(&["bob".into(),"carol".into()]);
             assert_eq!(post(&room,&question["id"],"Follow-up")?,0);
@@ -343,7 +359,7 @@ mod tests {
                             assert!(entry.get(obsolete).is_none());
                         }
                     }
-                    assert_eq!(repos.inbox.list("alice")?[0]["messageId"], "open");
+                    assert_eq!(repos.inbox.list("alice")?[0].message_id, "open");
                     let origin = repos
                         .inbox
                         .reply_destination("dm", "question", "alice")?
@@ -368,7 +384,9 @@ mod tests {
             |repos, events| {
                 repos.chats.save(&chat)?;
                 repos.chats.remember_request(request, "room-1")?;
-                events.record("chat", chat.clone());
+                events
+                    .pending
+                    .push(StoreChange::ChatChanged(ChatSnapshot(chat.clone())));
                 anyhow::bail!("abort transaction")
             },
             |_| panic!("published an event for a rolled-back chat"),
@@ -376,15 +394,15 @@ mod tests {
         assert!(failed.is_err());
         db.transaction(
             |repos, events| {
-                assert!(repos.chats.list()?.is_empty());
+                assert!(!repos.chats.contains_id("room-1")?);
                 assert!(repos.chats.room_for_request(Some(request))?.is_none());
                 repos.chats.save(&chat)?;
                 repos.chats.remember_request(request, "room-1")?;
-                events.record("chat", chat.clone());
+                events.pending.push(StoreChange::ChatChanged(ChatSnapshot(chat.clone())));
                 Ok(())
             },
             |events| {
-                assert_eq!(events.pending, vec![("chat", chat.clone())]);
+                assert!(matches!(events.pending.as_slice(), [StoreChange::ChatChanged(snapshot)] if snapshot.0 == chat));
                 let reader = Database::open(home.path()).unwrap();
                 reader
                     .transaction(

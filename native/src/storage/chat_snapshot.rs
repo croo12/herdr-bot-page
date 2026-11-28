@@ -32,7 +32,7 @@ pub(super) fn chat_record(id: &str, kind: &str, name: Option<&str>, params: &Val
 }
 
 /// Preserves the complete IPC projection, including fields from older profiles.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(transparent)]
 pub(crate) struct ChatSnapshot(pub(super) Value);
 
@@ -107,9 +107,6 @@ impl ChatSnapshot {
 impl Chats<'_> {
     pub fn snapshot(&self, id: &str) -> Result<ChatSnapshot> {
         self.get(id).map(ChatSnapshot)
-    }
-    pub fn visible_snapshots(&self) -> Result<Vec<ChatSnapshot>> {
-        Ok(self.visible_list()?.into_iter().map(ChatSnapshot).collect())
     }
     pub fn save_snapshot(&self, chat: ChatSnapshot, events: &mut Events) -> Result<ChatSnapshot> {
         self.save(&chat.0)?;

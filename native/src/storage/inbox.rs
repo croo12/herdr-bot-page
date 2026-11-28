@@ -5,7 +5,20 @@ use crate::domain::{
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::{json, Value};
+use serde_json::Value;
+
+pub(crate) struct InboxMessage {
+    pub chat_id: String,
+    pub message_id: String,
+    pub author: Option<InboxAuthor>,
+    pub text: String,
+    pub state: String,
+}
+
+pub(crate) struct InboxAuthor {
+    pub id: String,
+    pub name: Option<String>,
+}
 
 pub(crate) struct Inbox<'db>(&'db Connection);
 
@@ -37,7 +50,7 @@ impl<'db> Inbox<'db> {
             params![chat,question,sender], |row| Ok(ReplyDestination { chat_id: row.get(0)?, message_id: row.get(1)? })).optional()?)
     }
 
-    pub fn deliver(
+    pub(super) fn deliver(
         &self,
         chat: &ChatSnapshot,
         entry: &Value,
@@ -131,13 +144,23 @@ impl<'db> Inbox<'db> {
         Ok(recipients)
     }
 
-    pub fn list(&self, bot: &str) -> Result<Vec<Value>> {
-        let mut query = self.0.prepare("SELECT i.chat,e.data,i.state FROM inbox i JOIN entries e ON e.chat=i.chat AND e.seq=i.seq WHERE i.bot=? ORDER BY i.rowid")?;
+    pub fn list(&self, bot: &str) -> Result<Vec<InboxMessage>> {
+        let mut query = self.0.prepare(
+            "SELECT i.chat, e.data->>'$.id', e.data->>'$.author.id', e.data->>'$.author.name',
+                    coalesce(e.data->>'$.content', e.data->>'$.message.content', e.data->>'$.prompt.question', ''), i.state
+             FROM inbox i JOIN entries e ON e.chat=i.chat AND e.seq=i.seq
+             WHERE i.bot=? ORDER BY i.rowid",
+        )?;
         let rows = query.query_map([bot], |row| {
-            let chat: String = row.get(0)?;
-            let entry: Value = row.get(1)?;
-            let state:String=row.get(2)?;
-            Ok(json!({"chatId":chat,"messageId":entry["id"],"author":entry["author"],"text":content(&entry),"state":state}))
+            let author_id: Option<String> = row.get(2)?;
+            let name = row.get(3)?;
+            Ok(InboxMessage {
+                chat_id: row.get(0)?,
+                message_id: row.get(1)?,
+                author: author_id.map(|id| InboxAuthor { id, name }),
+                text: row.get(4)?,
+                state: row.get(5)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -145,15 +168,6 @@ impl<'db> Inbox<'db> {
     pub fn ready_bots(&self) -> Result<Vec<String>> {
         let mut query = self.0.prepare(
             "SELECT DISTINCT bot FROM inbox WHERE state='pending' AND available<=? AND depth<=2",
-        )?;
-        let rows = query.query_map([now()], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn scheduled_chats(&self) -> Result<Vec<String>> {
-        let mut query = self.0.prepare(
-            "SELECT DISTINCT chat FROM inbox WHERE state IN ('queued','working')
-             OR (state='pending' AND available<=? AND depth<=2)",
         )?;
         let rows = query.query_map([now()], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -278,6 +292,7 @@ impl<'db> Inbox<'db> {
 mod tests {
     use super::*;
     use crate::storage::Store;
+    use serde_json::json;
 
     #[test]
     fn interleaved_questions_keep_private_reply_destinations_after_restart() -> Result<()> {
