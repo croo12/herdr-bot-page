@@ -73,7 +73,7 @@ pub(crate) fn assign(
         }
         let room = room(repos, room_id)?;
         ensure!(
-            assignee.is_none_or(|id| room.has_member(id)),
+            assignee.is_none_or(|id| room.has_bot(id)),
             "invalid_args: choose a bot in this room"
         );
         ensure!(
@@ -115,7 +115,7 @@ pub(crate) fn track(
             return Ok(entry);
         }
         ensure!(
-            assignee.is_none_or(|id| room.has_member(id)),
+            assignee.is_none_or(|id| room.has_bot(id)),
             "invalid_args: choose a bot in this room"
         );
         entry.set_task(&Task {

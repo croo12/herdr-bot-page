@@ -1,4 +1,5 @@
 mod bots;
+mod channel_members;
 mod chat_snapshot;
 mod chats;
 pub(crate) use chat_snapshot::ChatSnapshot;
@@ -6,6 +7,8 @@ mod entries;
 mod entry_snapshot;
 pub(crate) use entry_snapshot::EntrySnapshot;
 mod inbox;
+mod messages;
+pub(crate) use messages::{MessageDelegation, MessageMetadata};
 mod prompts;
 mod reviews;
 mod settings;
@@ -120,6 +123,7 @@ impl Database {
             tx.execute_batch(include_str!("separate_bots.sql"))?;
             tx.commit()?;
         }
+        connection.execute_batch(include_str!("user_channels.sql"))?;
         connection.execute(
         "UPDATE chats SET data=json_set(data,'$.isRunning',json('false'),'$.currentActivity',null)
         WHERE json_extract(data,'$.isRunning')=1",
@@ -165,6 +169,11 @@ impl Database {
 }
 
 #[cfg(test)]
+fn new_chat(id: &str, kind: &str, params: &Value) -> Value {
+    chat_snapshot::chat_record(id, kind, params["name"].as_str(), params)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::MessageSource;
@@ -179,7 +188,7 @@ mod tests {
         CREATE TABLE requests(key TEXT PRIMARY KEY,chat TEXT REFERENCES chats(id) ON DELETE CASCADE);
         CREATE TABLE permission_reviews(ticket TEXT PRIMARY KEY,chat TEXT,seq INTEGER,signature TEXT,target TEXT REFERENCES chats(id),reviewer TEXT REFERENCES chats(id),pane TEXT,FOREIGN KEY(chat,seq) REFERENCES entries(chat,seq));")?;
         for id in ["a", "b"] {
-            let profile = crate::domain::new_chat(id, "bot", &json!({"name":id}));
+            let profile = new_chat(id, "bot", &json!({"name":id}));
             old.execute(
                 "INSERT INTO chats VALUES(?,?)",
                 rusqlite::params![id, profile],
@@ -241,12 +250,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = Database::open(dir.path())?;
         db.transaction(|repos,events|{
-            for bot in ["a","b"] {repos.chats.save(&crate::domain::new_chat(bot,"bot",&json!({"name":"같은 이름"})))?;}
-            let room=crate::domain::new_chat("r","room",&json!({"memberIds":["a","b"]}));
+            for bot in ["a","b"] {repos.chats.save(&new_chat(bot,"bot",&json!({"name":"같은 이름"})))?;}
+            let room=new_chat("r","room",&json!({"memberIds":["a","b"]}));
             repos.chats.save(&room)?;
             let rich=json!({"content":[{"content":[{"type":"mention","attrs":{"id":"b","label":"같은 이름"}}]}]});
             let message=repos.append_entry("r",json!({"kind":"message","content":"@같은이름","richText":rich.to_string()}),events)?;
-            repos.inbox.deliver(&room,&message,MessageSource::User,0)?;
+            repos.inbox.deliver(&ChatSnapshot(room),&message,MessageSource::User,0)?;
             assert!(repos.inbox.list("a")?.is_empty());
             assert_eq!(repos.inbox.list("b")?[0]["messageId"],message["id"]);
             repos.inbox.keep_members("r", &["a".to_owned()])?;
@@ -261,12 +270,13 @@ mod tests {
         let db = Database::open(home.path())?;
         db.transaction(|repos, events| {
             for bot in ["alice","bob","carol"] {
-                repos.chats.save(&crate::domain::new_chat(bot,"bot",&json!({"name":bot})))?;
+                repos.chats.save(&new_chat(bot,"bot",&json!({"name":bot})))?;
             }
-            let mut room = crate::domain::new_chat("room","room",&json!({"memberIds":["alice","bob","carol"]}));
+            let room = new_chat("room","room",&json!({"memberIds":["alice","bob","carol"]}));
             repos.chats.save(&room)?;
+            let mut room = ChatSnapshot(room);
             let question = repos.append_entry("room",json!({"kind":"send-message","author":{"id":"alice"}}),events)?;
-            let mut post = |room: &Value, parent: &Value, text: &str| -> Result<usize> {
+            let mut post = |room: &ChatSnapshot, parent: &Value, text: &str| -> Result<usize> {
                 let reply = repos.append_entry("room",json!({"kind":"send-message","author":{"id":"bob"},"replyTo":parent,"message":{"type":"text","content":text}}),events)?;
                 Ok(repos.inbox.deliver(room,&reply,MessageSource::Bot("bob"),2)?.len())
             };
@@ -275,7 +285,7 @@ mod tests {
             assert_eq!(post(&room,&Value::Null,"General update")?,0);
             let own_reply = repos.inbox.list("alice")?[0]["messageId"].clone();
             assert_eq!(post(&room,&own_reply,"Correction")?,0);
-            room["memberIds"] = json!(["bob","carol"]);
+            room.set_bot_members(&["bob".into(),"carol".into()]);
             assert_eq!(post(&room,&question["id"],"Follow-up")?,0);
             assert_eq!(repos.inbox.list("alice")?.len(),2);
             assert_eq!(repos.inbox.list("carol")?.len(),1);
@@ -286,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_delegation_keeps_its_pending_prompt_until_both_subscribers_finish() -> Result<()> {
-        use crate::domain::{new_chat, DelegationRef};
+        use crate::domain::DelegationRef;
         let home = tempfile::tempdir()?;
         Database::open(home.path())?.transaction(|repos, events| {
             for bot in ["alice", "bob"] {
@@ -297,7 +307,7 @@ mod tests {
             let request = repos.append_entry("room", json!({"kind":"send-message","delegation":{"state":"queued"}}), events)?;
             let tracking_id = request["id"].as_str().unwrap();
             let link = DelegationRef {chat_id:"room".into(),entry_id:tracking_id.into(),root_id:tracking_id.into()};
-            repos.inbox.deliver(&room,&request,MessageSource::User,0)?;
+            repos.inbox.deliver(&ChatSnapshot(room),&request,MessageSource::User,0)?;
             let start = |bot| -> Result<_> {
                 let (_,job) = repos.inbox.reserve_next(bot)?.unwrap();
                 let delivery = job.delivery.unwrap();

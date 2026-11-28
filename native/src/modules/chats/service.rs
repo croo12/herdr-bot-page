@@ -1,3 +1,4 @@
+use crate::domain::participant::Participant;
 use crate::storage::{ChatSnapshot, Store};
 use anyhow::{ensure, Result};
 
@@ -28,7 +29,10 @@ pub(crate) fn find_chats(store: &Store, query: &str) -> Result<Vec<ChatSnapshot>
 pub(crate) fn edit_chat(store: &Store, id: &str, edit: ChatEdit) -> Result<ChatSnapshot> {
     store.tx(|repos, events| {
         let mut chat = repos.chats.snapshot(id)?;
-        ensure!(chat.visible_to(None), "invalid_args: not a participant");
+        ensure!(
+            chat.visible_to(&Participant::User),
+            "invalid_args: not a participant"
+        );
         match edit {
             ChatEdit::Hidden(hidden) => chat.set_hidden(hidden),
             ChatEdit::Notifications(enabled) => chat.set_notifications(enabled),
@@ -44,7 +48,6 @@ pub(crate) fn edit_chat(store: &Store, id: &str, edit: ChatEdit) -> Result<ChatS
                 chat.update_read(through, matches!(edit, ChatEdit::Unread(true)), count);
             }
         }
-        repos.chats.save_snapshot(&chat, events)?;
-        Ok(chat)
+        repos.chats.save_snapshot(chat, events)
     })
 }

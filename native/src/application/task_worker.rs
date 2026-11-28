@@ -80,7 +80,7 @@ fn prepare(
     }
     let (member, pending) = store.tx(|repos, _| {
         Ok((
-            repos.chats.snapshot(room)?.has_member(bot),
+            repos.chats.snapshot(room)?.has_bot(bot),
             repos.reviews.pending_for(bot)?,
         ))
     })?;

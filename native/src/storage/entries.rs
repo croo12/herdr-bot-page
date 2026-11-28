@@ -1,14 +1,40 @@
 use super::{Events, Repositories, Store};
-use crate::domain::{
-    id, now, record_latest_entry, DelegationRef, DelegationUpdate, Delivery, TurnContext,
-};
+use crate::domain::participant::Participant;
+use crate::domain::{id, now, DelegationRef, DelegationUpdate, Delivery, TurnContext};
 use anyhow::Result;
 use serde_json::{json, Value};
+
+fn record_latest_entry(chat: &mut Value, entry: &Value) {
+    chat["updatedAt"] = entry["timestampMs"].clone();
+    chat["lastActivityAt"] = entry["timestampMs"].clone();
+    chat["lastMessageAt"] = entry["timestampMs"].clone();
+    chat["lastMessagePreview"] = crate::domain::content(entry)
+        .chars()
+        .take(180)
+        .collect::<String>()
+        .into();
+    chat["lastMessageId"] = entry["id"].clone();
+    if entry["kind"] != "message" {
+        chat["lastIncomingSeq"] = entry["seq"].clone();
+        chat["hasUnread"] = true.into();
+        chat["unreadCount"] = (chat["unreadCount"].as_i64().unwrap_or(0) + 1).into();
+    }
+}
 
 impl Repositories<'_> {
     pub(crate) fn append_entry(
         &self,
         chat_id: &str,
+        entry: Value,
+        events: &mut Events,
+    ) -> Result<Value> {
+        self.insert_entry(chat_id, &id(), entry, events)
+    }
+
+    pub(super) fn insert_entry(
+        &self,
+        chat_id: &str,
+        entry_id: &str,
         mut entry: Value,
         events: &mut Events,
     ) -> Result<Value> {
@@ -16,11 +42,11 @@ impl Repositories<'_> {
         let seq = self.transcript.latest_seq(chat_id)? + 1;
         let timestamp = now();
         entry["seq"] = seq.into();
-        entry["id"] = id().into();
+        entry["id"] = entry_id.into();
         entry["timestampMs"] = timestamp.into();
         self.transcript.insert(chat_id, seq, &entry)?;
         record_latest_entry(&mut chat, &entry);
-        if crate::domain::visible_to(&chat, None) {
+        if super::channel_members::visible_to(&chat, &Participant::User) {
             events.record(
                 "transcript.entryAppended",
                 json!({"chatId":chat_id,"entry":entry}),
@@ -115,7 +141,7 @@ impl Repositories<'_> {
         events: &mut Events,
     ) -> Result<()> {
         self.transcript.update(chat_id, entry)?;
-        if crate::domain::visible_to(&self.chats.get(chat_id)?, None) {
+        if self.chats.snapshot(chat_id)?.visible_to(&Participant::User) {
             events.record(
                 "transcript.entryUpdated",
                 json!({"chatId":chat_id,"entry":entry}),

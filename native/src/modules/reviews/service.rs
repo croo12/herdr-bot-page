@@ -69,8 +69,7 @@ pub(crate) fn dispatch_reviews(
             continue;
         }
         let target = requester.bot.id.as_str();
-        let members = room.members();
-        if !members.iter().any(|member| member == target) {
+        if !room.has_bot(target) {
             continue;
         }
         let (task, available) = {
@@ -78,15 +77,15 @@ pub(crate) fn dispatch_reviews(
             let Some(turn) = active.get(target).filter(|turn| turn.chat == chat_id) else {
                 continue;
             };
-            let available = members
-                .iter()
-                .filter(|member| member.as_str() != target && !active.contains_key(member.as_str()))
+            let available = room
+                .bot_ids()
+                .filter(|member| *member != target && !active.contains_key(*member))
                 .collect::<Vec<_>>();
             (turn.task.clone(), available)
         };
         let peer = store.tx(|repos, _| {
             for candidate in available {
-                let peer = repos.bots.registration(&BotId::from(candidate.as_str()))?;
+                let peer = repos.bots.registration(&BotId::from(candidate))?;
                 let Some(pane) = peer.session.pane_id.as_deref() else {
                     continue;
                 };
@@ -213,7 +212,7 @@ pub(crate) fn resolve_reply(
             entry.set_review(&audit);
             store.tx(|repos, events| {
                 repos.update(&chat_id, &entry, events)?;
-                repos.append(&chat_id, entry.review_reply(&audit), events)?;
+                repos.append_review_reply(&chat_id, entry.id()?, &audit, events)?;
                 Ok(())
             })?;
             Ok(None)

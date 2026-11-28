@@ -1,11 +1,35 @@
 use super::{Chats, Events, Repositories};
 use crate::domain::{
     self,
+    channel::{Channel, ChannelKind},
     chat::{ProfileUpdate, RoomDraft},
 };
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{json, Value};
+
+pub(super) fn chat_record(id: &str, kind: &str, name: Option<&str>, params: &Value) -> Value {
+    let timestamp = domain::now();
+    let mut chat = json!({"id":id,"kind":kind,"description":"","title":"","avatarShape":null,"avatarColor":null,
+        "createdAt":timestamp,"updatedAt":timestamp,"isRunning":false,"currentActivity":null,"lastMessagePreview":null,"lastMessageId":null,
+        "hasUnread":false,"unreadCount":0,"lastViewedAt":0,"lastActivityAt":timestamp,"lastReadSeq":0,"lastIncomingSeq":0,"lastMessageAt":0,
+        "awaitingUserResponse":null,"notifyOnUpdatesEnabled":true,"isHiddenFromSidebar":false,"isGroup":kind=="room","memberIds":[],"bot":null});
+    if let Some(name) = name {
+        chat["name"] = name.into();
+    }
+    domain::patch(
+        &mut chat,
+        params,
+        &[
+            "description",
+            "title",
+            "avatarShape",
+            "avatarColor",
+            "memberIds",
+        ],
+    );
+    chat
+}
 
 /// Preserves the complete IPC projection, including fields from older profiles.
 #[derive(Serialize)]
@@ -13,6 +37,13 @@ use serde_json::{json, Value};
 pub(crate) struct ChatSnapshot(pub(super) Value);
 
 impl ChatSnapshot {
+    pub(super) fn from_channel(channel: &Channel, params: &Value) -> Self {
+        let (kind, name) = match &channel.kind {
+            ChannelKind::Room { name } => ("room", Some(name.as_str())),
+            ChannelKind::Direct => ("direct", None),
+        };
+        Self(chat_record(channel.id.as_str(), kind, name, params))
+    }
     pub fn id(&self) -> Result<&str> {
         domain::need(&self.0, "id")
     }
@@ -34,18 +65,7 @@ impl ChatSnapshot {
     pub fn archived(&self) -> bool {
         self.0["archived"] == true
     }
-    pub fn visible_to(&self, bot: Option<&str>) -> bool {
-        domain::visible_to(&self.0, bot)
-    }
-    pub fn members(&self) -> Vec<String> {
-        domain::strings(&self.0["memberIds"])
-    }
-    pub fn has_member(&self, id: &str) -> bool {
-        self.0["memberIds"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|member| member == id))
-    }
-    pub fn set_members(&mut self, members: &[String]) {
+    pub fn set_bot_members(&mut self, members: &[String]) {
         self.0["memberIds"] = json!(members);
     }
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -91,8 +111,9 @@ impl Chats<'_> {
     pub fn visible_snapshots(&self) -> Result<Vec<ChatSnapshot>> {
         Ok(self.visible_list()?.into_iter().map(ChatSnapshot).collect())
     }
-    pub fn save_snapshot(&self, chat: &ChatSnapshot, events: &mut Events) -> Result<()> {
-        self.save_changed(&chat.0, events)
+    pub fn save_snapshot(&self, chat: ChatSnapshot, events: &mut Events) -> Result<ChatSnapshot> {
+        self.save(&chat.0)?;
+        self.publish_change(chat, events)
     }
     pub fn direct_snapshot(&self, bot: &str, peer: Option<&str>) -> Result<Option<ChatSnapshot>> {
         Ok(self.direct(bot, peer)?.map(ChatSnapshot))
@@ -119,17 +140,18 @@ impl Chats<'_> {
 impl Repositories<'_> {
     pub fn insert_room(
         &self,
-        id: &str,
+        channel: &Channel,
         draft: &RoomDraft,
         events: &mut Events,
     ) -> Result<ChatSnapshot> {
         let params = serde_json::to_value(draft)?;
-        let room = domain::new_chat(id, "room", &params);
-        self.chats.save(&room)?;
+        let room = ChatSnapshot::from_channel(channel, &params);
+        self.chats.save(&room.0)?;
         if let Some(request_id) = &draft.request_id {
-            self.chats.remember_request(request_id, id)?;
+            self.chats
+                .remember_request(request_id, channel.id.as_str())?;
         }
         self.chats.notify_list_changed(events)?;
-        Ok(ChatSnapshot(room))
+        Ok(room)
     }
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub(crate) struct BotId(String);
 
 impl From<&str> for BotId {
@@ -13,6 +13,12 @@ impl From<&str> for BotId {
 impl BotId {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl From<BotId> for String {
+    fn from(id: BotId) -> Self {
+        id.0
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::{
-    domain::{bot::BotId, MessageSource},
-    storage::{ChatSnapshot, EntrySnapshot, Repositories, Store},
+    domain::{bot::BotId, message::Message, participant::Participant, MessageSource},
+    storage::{ChatSnapshot, EntrySnapshot, MessageMetadata, Repositories, Store},
 };
 use anyhow::{bail, ensure, Result};
 use serde::Serialize;
@@ -21,7 +21,8 @@ fn readable_chat(repos: &Repositories, id: &str, pane: Option<&str>) -> Result<C
     } else {
         chat
     };
-    ensure!(chat.visible_to(bot), "invalid_args: not a participant");
+    let viewer = caller.map_or(Participant::User, Participant::Bot);
+    ensure!(chat.visible_to(&viewer), "invalid_args: not a participant");
     Ok(chat)
 }
 #[derive(Serialize)]
@@ -103,7 +104,7 @@ pub(crate) fn search_messages(store: &Store, query: &str) -> Result<Vec<MessageH
     store.tx(|repos, _| {
         repos.transcript.visit_chat_messages(|chat, entry| {
             let text = entry.content();
-            if chat.visible_to(None) && text.to_lowercase().contains(&query) {
+            if chat.visible_to(&Participant::User) && text.to_lowercase().contains(&query) {
                 hits.push(MessageHit {
                     chat_id: chat.id()?.to_owned(),
                     chat_name: chat.name().to_owned(),
@@ -158,7 +159,7 @@ pub(crate) fn send(
                 .open_direct_snapshot(input.chat_id, None, events)?;
         }
         ensure!(
-            chat.visible_to(None),
+            chat.visible_to(&Participant::User),
             "invalid_args: user is not a participant"
         );
         ensure!(!chat.archived(), "invalid_args: archived conversation");
@@ -168,11 +169,14 @@ pub(crate) fn send(
                 return Ok((existing, Vec::new()));
             }
         }
-        let entry = repos.append(
-            chat_id,
-            EntrySnapshot::user_message(user, &text, input.nonce, input.reply_to, input.rich_text),
-            events,
-        )?;
+        let message = Message::new(chat_id.into(), Participant::User, text);
+        let metadata = MessageMetadata {
+            reply_to: input.reply_to,
+            client_nonce: input.nonce,
+            rich_text: input.rich_text,
+            ..Default::default()
+        };
+        let entry = repos.append_message(&message, user, &metadata, events)?;
         let recipients = repos.deliver(&chat, &entry, MessageSource::User, 0)?;
         Ok((entry, recipients))
     })?;

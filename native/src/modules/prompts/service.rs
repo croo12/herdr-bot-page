@@ -2,6 +2,8 @@ use super::screen::{parse_screen, select_menu_option};
 use crate::{
     domain::{
         bot::BotId,
+        message::Message,
+        participant::Participant,
         prompt::{
             AnswerPrompt, Navigation, PendingPrompt, PermissionReview, PromptAction, PromptAnswer,
             PromptKind,
@@ -12,7 +14,7 @@ use crate::{
         herdr::{Herdr, HerdrAgent},
         AgentSessions,
     },
-    storage::{ChatSnapshot, EntrySnapshot, RegisteredBot, Store},
+    storage::{ChatSnapshot, EntrySnapshot, MessageMetadata, RegisteredBot, Store},
 };
 use anyhow::{anyhow, bail, Result};
 use std::{thread, time::Duration};
@@ -108,7 +110,9 @@ pub(crate) fn refresh_status(
             if let Some(prompt) = prompt.as_ref().filter(|_| !same_prompt) {
                 // A human must also be able to answer when the active turn is in a bot-only DM.
                 let target = match origin.as_deref() {
-                    Some(chat) if repos.chats.snapshot(chat)?.visible_to(None) => chat.to_owned(),
+                    Some(chat) if repos.chats.snapshot(chat)?.visible_to(&Participant::User) => {
+                        chat.to_owned()
+                    }
                     _ => repos.chats.open_user_direct_id(&bot.id, events)?,
                 };
                 let entry = EntrySnapshot::pending_prompt(
@@ -179,25 +183,27 @@ pub(crate) fn answer_locked(
         let mut answered_chat = None;
         if let Some(answer) = completed {
             if let Some((target, mut entry)) = repos.prompts.matching(id, request.signature)? {
-                let reply = match review {
-                    Some(review) => {
-                        entry.set_review(review);
-                        entry.review_reply(review)
-                    }
-                    None => {
-                        entry.clear_pending_review();
-                        EntrySnapshot::user_message(
-                            user,
-                            answer.reply_text(),
-                            None,
-                            Some(entry.id()?),
-                            None,
-                        )
-                    }
-                };
+                if let Some(review) = review {
+                    entry.set_review(review);
+                } else {
+                    entry.clear_pending_review();
+                }
                 entry.answer_prompt(answer);
                 repos.update(&target, &entry, events)?;
-                repos.append(&target, reply, events)?;
+                if let Some(review) = review {
+                    repos.append_review_reply(&target, entry.id()?, review, events)?;
+                } else {
+                    let message = Message::new(
+                        target.as_str().into(),
+                        Participant::User,
+                        answer.reply_text(),
+                    );
+                    let metadata = MessageMetadata {
+                        reply_to: Some(entry.id()?),
+                        ..Default::default()
+                    };
+                    repos.append_message(&message, user, &metadata, events)?;
+                }
                 if let Some(link) = &delegation {
                     repos.set_delegation_state(
                         link,

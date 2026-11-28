@@ -192,7 +192,13 @@ export function createFakeAppApi(): AppApiTransport {
     },
     "chat.updateProfile": (params) => {
       const chat = requireChat(params.chatId);
-      return putChat({
+      if (chat.kind === "direct" && params.name != null) {
+        throw new AppApiError(
+          "invalid_args",
+          "Direct conversations use the other participant's name.",
+        );
+      }
+      const profile = putChat({
         ...chat,
         name: params.name ?? chat.name,
         description: params.description ?? chat.description,
@@ -200,6 +206,14 @@ export function createFakeAppApi(): AppApiTransport {
         avatarShape: params.avatarShape === undefined ? chat.avatarShape : params.avatarShape,
         avatarColor: params.avatarColor === undefined ? chat.avatarColor : params.avatarColor,
       });
+      if (profile.kind === "bot" && profile.name !== chat.name) {
+        for (const direct of chats.values()) {
+          if (direct.kind === "direct" && !direct.archived && direct.memberIds.includes(chat.id)) {
+            putChat({ ...direct, name: profile.name });
+          }
+        }
+      }
+      return profile;
     },
     "chat.setUnread": (params) => {
       const chat = requireChat(params.chatId);
@@ -221,6 +235,9 @@ export function createFakeAppApi(): AppApiTransport {
     "chat.delete": (params: { chatIds: readonly string[] }) => {
       for (const id of params.chatIds) chats.delete(id);
       for (const room of chats.values()) {
+        if (room.kind === "direct" && room.memberIds.some((id) => params.chatIds.includes(id))) {
+          chats.set(room.id, { ...room, archived: true });
+        }
         if (room.kind === "room" && room.memberIds.some((id) => params.chatIds.includes(id))) {
           setRoomMembers(
             room,

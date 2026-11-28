@@ -105,7 +105,7 @@ impl<'db> Transcript<'db> {
         mut visit: impl FnMut(ChatSnapshot, EntrySnapshot) -> Result<bool>,
     ) -> Result<()> {
         let mut statement = self.db.prepare(
-            "SELECT c.data,e.data FROM entries e JOIN chats c ON c.id=e.chat
+            "SELECT c.data,e.data FROM entries e JOIN user_channels c ON c.id=e.chat
              WHERE json_extract(e.data,'$.kind') IN ('message','send-message')
              ORDER BY json_extract(e.data,'$.timestampMs') DESC",
         )?;

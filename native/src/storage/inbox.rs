@@ -1,5 +1,7 @@
+use super::ChatSnapshot;
 use crate::domain::{
-    content, need, now, strings, ChatJob, DelegationUpdate, Delivery, MessageSource, TurnContext,
+    content, now, participant::Participant, ChatJob, DelegationUpdate, Delivery, MessageSource,
+    TurnContext,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,13 +16,12 @@ impl<'db> Inbox<'db> {
 
     pub fn deliver(
         &self,
-        chat: &Value,
+        chat: &ChatSnapshot,
         entry: &Value,
         source: MessageSource<'_>,
         depth: u8,
     ) -> Result<Vec<String>> {
         let mut recipients = Vec::new();
-        let members = strings(&chat["memberIds"]);
         let text = content(entry);
         let rich: Option<Value> = entry["richText"]
             .as_str()
@@ -42,7 +43,7 @@ impl<'db> Inbox<'db> {
             let all = mentions
                 .iter()
                 .any(|id| id.eq_ignore_ascii_case("everyone") || id.eq_ignore_ascii_case("all"));
-            let addressed = members.iter().any(|id| mentions.contains(&id.as_str()));
+            let addressed = chat.bot_ids().any(|id| mentions.contains(&id));
             (mentions, all, addressed)
         } else {
             let mentions = chips
@@ -55,11 +56,11 @@ impl<'db> Inbox<'db> {
                 true,
             )
         };
-        let room = chat["kind"] == "room";
+        let room = chat.is_room();
         let broadcast = all || (!addressed && !matches!(source, MessageSource::Bot(_)));
         let reply_author = match (room, source, entry["replyTo"].as_str()) {
             (true, MessageSource::Bot(_), Some(parent_id)) => {
-                let parent = super::Transcript::new(self.0).by_id(need(chat, "id")?, parent_id)?;
+                let parent = super::Transcript::new(self.0).by_id(chat.id()?, parent_id)?;
                 if parent["kind"] == "send-message" {
                     parent["author"]["id"].as_str().map(str::to_owned)
                 } else {
@@ -68,7 +69,10 @@ impl<'db> Inbox<'db> {
             }
             _ => None,
         };
-        for bot in members {
+        for member in chat.members()? {
+            let Participant::Bot(bot) = member.participant else {
+                continue;
+            };
             if source.bot_id() == Some(bot.as_str()) {
                 continue;
             }
@@ -81,9 +85,14 @@ impl<'db> Inbox<'db> {
             }
             self.0.execute(
                 "INSERT INTO inbox(bot,chat,seq,depth) VALUES(?,?,?,?)",
-                params![bot, need(chat, "id")?, entry["seq"], depth],
+                params![
+                    bot.as_str(),
+                    member.channel_id.as_str(),
+                    entry["seq"],
+                    depth
+                ],
             )?;
-            recipients.push(bot);
+            recipients.push(String::from(bot));
         }
         Ok(recipients)
     }

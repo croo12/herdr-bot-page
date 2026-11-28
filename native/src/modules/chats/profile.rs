@@ -1,4 +1,5 @@
 pub(crate) use crate::domain::chat::ProfileUpdate;
+use crate::domain::participant::Participant;
 use crate::{
     domain::bot::{Bot, BotId},
     storage::{ChatSnapshot, Store},
@@ -46,14 +47,20 @@ pub(crate) fn update_profile(
             ProfileTarget::Chat(id) => id.to_owned(),
         };
         let mut chat = repos.chats.snapshot(&id)?;
-        anyhow::ensure!(chat.visible_to(None), "invalid_args: not a participant");
+        anyhow::ensure!(
+            chat.visible_to(&Participant::User),
+            "invalid_args: not a participant"
+        );
         if chat.is_bot() {
             let mut bot = repos.bots.get(&BotId::from(id.as_str()))?;
             input.apply_to_bot(&mut bot);
             return repos.update_bot_profile(&bot, events);
         }
+        anyhow::ensure!(
+            !chat.is_direct() || input.name.is_none(),
+            "invalid_args: direct conversations use the other participant's name"
+        );
         chat.apply_profile(input);
-        repos.chats.save_snapshot(&chat, events)?;
-        Ok(chat)
+        repos.chats.save_snapshot(chat, events)
     })
 }

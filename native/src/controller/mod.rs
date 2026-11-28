@@ -147,11 +147,12 @@ impl Controller<'_> {
                 } else {
                     None
                 };
-                repos.chats.open_direct(
+                let direct = repos.chats.open_direct_snapshot(
                     need(&params, "botId")?,
                     peer.as_ref().map(BotId::as_str),
                     events,
-                )
+                )?;
+                Ok(json!(direct))
             }),
             "cli.inbox" => self.store.tx(|repos, events| {
                 let bot = repos.bots.require_pane_owner(need(&params, "paneId")?)?;

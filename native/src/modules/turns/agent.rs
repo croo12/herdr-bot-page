@@ -1,7 +1,10 @@
 use crate::{
-    domain::{bot::Bot, DelegationRef, DelegationUpdate, MessageSource},
+    domain::{
+        bot::Bot, message::Message, participant::Participant, DelegationRef, DelegationUpdate,
+        MessageSource,
+    },
     infrastructure::AgentSessions,
-    storage::{ChatSnapshot, EntrySnapshot, Repositories, Store},
+    storage::{ChatSnapshot, MessageDelegation, MessageMetadata, Repositories, Store},
 };
 use anyhow::{anyhow, bail, Result};
 
@@ -24,18 +27,18 @@ pub(crate) enum ActionResult {
     Posted { chat_id: String, entry_id: String },
 }
 
-fn message_entry(
+fn compose_message(
     repos: &Repositories,
     chat: &ChatSnapshot,
     bot: &Bot,
     input: &ActionInput,
-) -> Result<EntrySnapshot> {
+) -> Result<Message> {
     let text = input
         .text
         .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| anyhow!("invalid_args: missing text"))?;
     anyhow::ensure!(
-        !chat.archived() && chat.has_member(bot.id.as_str()),
+        !chat.archived() && chat.has_bot(bot.id.as_str()),
         "invalid_args: bot is not a current participant"
     );
     if let Some(parent) = input.reply_to {
@@ -44,11 +47,10 @@ fn message_entry(
             "invalid_args: reply target is not in this chat"
         );
     }
-    Ok(EntrySnapshot::bot_message(
-        bot.id.as_str(),
-        &bot.name,
+    Ok(Message::new(
+        chat.id()?.into(),
+        Participant::Bot(bot.id.clone()),
         text,
-        input.reply_to,
     ))
 }
 pub(crate) fn agent_action(
@@ -68,8 +70,12 @@ pub(crate) fn agent_action(
             let dm = repos
                 .chats
                 .open_direct_snapshot(requested, Some(bot_id), events)?;
-            let entry = message_entry(repos, &dm, &bot, input)?;
-            let entry = repos.append(dm.id()?, entry, events)?;
+            let message = compose_message(repos, &dm, &bot, input)?;
+            let metadata = MessageMetadata {
+                reply_to: input.reply_to,
+                ..Default::default()
+            };
+            let entry = repos.append_message(&message, &bot.name, &metadata, events)?;
             let recipients = repos.deliver(&dm, &entry, MessageSource::Bot(bot_id), 0)?;
             Ok((
                 ActionResult::Posted {
@@ -101,7 +107,7 @@ pub(crate) fn agent_action(
         }
         if !cross && requested == bot_id && turn.chat != requested {
             let active_chat = repos.chats.snapshot(&turn.chat)?;
-            if active_chat.is_direct() && active_chat.visible_to(None) {
+            if active_chat.is_direct() && active_chat.visible_to(&Participant::User) {
                 return Ok(active_chat);
             }
         }
@@ -119,8 +125,8 @@ pub(crate) fn agent_action(
             || turn.delegated
             || target == turn.chat
             || target == bot_id
-            || (target_chat.is_direct() && target_chat.visible_to(None))
-            || (!target_chat.is_bot() && !target_chat.has_member(bot_id)))
+            || (target_chat.is_direct() && target_chat.visible_to(&Participant::User))
+            || (!target_chat.is_bot() && !target_chat.has_bot(bot_id)))
     {
         bail!("invalid_args: delegation is not available for this target or turn")
     }
@@ -138,16 +144,33 @@ pub(crate) fn agent_action(
     }
     let (posted_entry, recipients) = store.tx(|repos, events| {
         let chat = repos.chats.snapshot(target)?;
-        let mut entry = message_entry(repos, &chat, &bot, input)?;
+        let message = compose_message(repos, &chat, &bot, input)?;
         let parent = turn.context.delegation.as_ref();
         let (posted, recipients) = if cross {
             let origin = parent.map_or(turn.chat.as_str(), |link| &link.chat_id);
             let root = parent
                 .map(|link| link.root_id.as_str())
                 .or(turn.context.message_id.as_deref());
-            let destination = repos.chats.snapshot(requested)?;
-            let tracking = entry.delegation_tracker(target, destination.name(), root, parent);
-            let tracking = repos.append(origin, tracking, events)?;
+            let destination_name = if chat.is_direct() {
+                let peer = chat
+                    .bot_ids()
+                    .find(|member| *member != bot_id)
+                    .ok_or_else(|| anyhow!("invalid_args: missing direct participant"))?;
+                repos.chats.snapshot(peer)?.name().to_owned()
+            } else {
+                chat.name().to_owned()
+            };
+            let tracker = message.copy_to(origin.into());
+            let metadata = MessageMetadata {
+                reply_to: root,
+                delegation: Some(MessageDelegation::Tracker {
+                    destination: target,
+                    name: &destination_name,
+                    parent,
+                }),
+                ..Default::default()
+            };
+            let tracking = repos.append_message(&tracker, &bot.name, &metadata, events)?;
             let tracker_id = tracking.id()?;
             let link = DelegationRef {
                 chat_id: origin.into(),
@@ -157,8 +180,12 @@ pub(crate) fn agent_action(
             let posted = if origin == target {
                 tracking
             } else {
-                entry.set_delegated_from(&link);
-                repos.append(target, entry, events)?
+                let metadata = MessageMetadata {
+                    reply_to: input.reply_to,
+                    delegation: Some(MessageDelegation::From(&link)),
+                    ..Default::default()
+                };
+                repos.append_message(&message, &bot.name, &metadata, events)?
             };
             let recipients = repos.deliver(
                 &chat,
@@ -175,15 +202,24 @@ pub(crate) fn agent_action(
             }
             (posted, recipients)
         } else {
-            if let Some(link) = parent.filter(|link| link.chat_id == target) {
-                entry.link_reply(link);
-            }
-            let posted = repos.append(target, entry, events)?;
+            let metadata = MessageMetadata {
+                reply_to: input.reply_to,
+                delegation: parent
+                    .filter(|link| link.chat_id == target)
+                    .map(MessageDelegation::Reply),
+                ..Default::default()
+            };
+            let posted = repos.append_message(&message, &bot.name, &metadata, events)?;
             let recipients =
                 repos.deliver(&chat, &posted, MessageSource::Bot(bot_id), turn.depth + 1)?;
             if let Some(link) = parent.filter(|link| link.chat_id != target) {
                 if repos.transcript.contains(&link.chat_id, &link.entry_id)? {
-                    repos.append(&link.chat_id, posted.reply_in_origin(link), events)?;
+                    let reply = message.copy_to(link.chat_id.as_str().into());
+                    let metadata = MessageMetadata {
+                        delegation: Some(MessageDelegation::Reply(link)),
+                        ..Default::default()
+                    };
+                    repos.append_message(&reply, &bot.name, &metadata, events)?;
                 }
             }
             (posted, recipients)

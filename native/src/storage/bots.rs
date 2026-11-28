@@ -223,7 +223,8 @@ impl super::Repositories<'_> {
         events: &mut Events,
     ) -> Result<()> {
         let bot_id = bot.id.as_str();
-        let mut profile = crate::domain::new_chat(bot_id, "bot", &Value::Null);
+        let mut profile =
+            super::chat_snapshot::chat_record(bot_id, "bot", Some(&bot.name), &Value::Null);
         write_profile(&mut profile, bot);
         profile["bot"] = json!({"onboarding": null});
         write_launch_settings(&mut profile["bot"], bot, session);
@@ -241,8 +242,12 @@ impl super::Repositories<'_> {
         events: &mut Events,
     ) -> Result<super::ChatSnapshot> {
         let mut profile = self.chats.get(bot.id.as_str())?;
+        let renamed = profile["name"].as_str() != Some(&bot.name);
         write_profile(&mut profile, bot);
         self.chats.save_changed(&profile, events)?;
+        if renamed {
+            self.chats.notify_list_changed(events)?;
+        }
         Ok(super::ChatSnapshot(profile))
     }
 
@@ -311,11 +316,8 @@ impl super::Repositories<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        bot::{CodexModelId, CodexPermissionMode, Provider, ReasoningEffort},
-        new_chat,
-    };
-    use crate::storage::Store;
+    use crate::domain::bot::{CodexModelId, CodexPermissionMode, Provider, ReasoningEffort};
+    use crate::storage::{new_chat, Store};
     use serde_json::{json, Value};
     use std::path::PathBuf;
 

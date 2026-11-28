@@ -30,12 +30,6 @@ export function SidebarRowMenu({
   const { client } = useStoreContext();
   const dialogs = useDialogs();
   const toast = useToast();
-  const renameLabel =
-    chat.kind === "direct"
-      ? "sidebar.renameInput.ariaLabel"
-      : chat.kind === "bot"
-        ? "sidebar.contextMenu.renameBot"
-        : "sidebar.contextMenu.renameRoom";
 
   function toggleHidden() {
     void client.call("chat.setHidden", { chatId: chat.id, isHidden: !chat.isHiddenFromSidebar });
@@ -67,7 +61,7 @@ export function SidebarRowMenu({
   }
 
   return (
-    <ContextMenu state={state} label={t(renameLabel)}>
+    <ContextMenu state={state} label={chat.name}>
       <MenuItem
         icon={isPinned ? <PinOff size={16} /> : <Pin size={16} />}
         onSelect={() => {
@@ -77,15 +71,21 @@ export function SidebarRowMenu({
       >
         {t(isPinned ? "sidebar.contextMenu.unpin" : "sidebar.contextMenu.pin")}
       </MenuItem>
-      <MenuItem
-        icon={<SquarePen size={16} />}
-        onSelect={() => {
-          state.close();
-          onStartRename();
-        }}
-      >
-        {t(renameLabel)}
-      </MenuItem>
+      {chat.kind !== "direct" && (
+        <MenuItem
+          icon={<SquarePen size={16} />}
+          onSelect={() => {
+            state.close();
+            onStartRename();
+          }}
+        >
+          {t(
+            chat.kind === "bot"
+              ? "sidebar.contextMenu.renameBot"
+              : "sidebar.contextMenu.renameRoom",
+          )}
+        </MenuItem>
+      )}
       {!chat.archived && (
         <MenuItem icon={<Pencil size={16} />} onSelect={openEditProfile}>
           {t("sidebar.contextMenu.editProfile")}

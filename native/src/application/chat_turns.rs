@@ -1,5 +1,5 @@
 use crate::{
-    domain::{bot::BotId, strings, ChatJob, DelegationUpdate, Turn},
+    domain::{bot::BotId, ChatJob, DelegationUpdate, Turn},
     infrastructure::AgentSessions,
     modules::{bots, turns},
     storage::Store,
@@ -14,18 +14,18 @@ pub(crate) fn run_chat(
 ) -> Result<()> {
     let (bot, pane) = {
         let _roster = sessions.roster.lock().unwrap();
-        let chat = store.tx(|repos, _| repos.chats.get(target))?;
-        let members = strings(&chat["memberIds"]);
+        let chat = store.tx(|repos, _| repos.chats.snapshot(target))?;
         let bot = match &job.delivery {
-            Some(delivery) if members.contains(&delivery.bot) => delivery.bot.clone(),
+            Some(delivery) if chat.has_bot(&delivery.bot) => delivery.bot.clone(),
             Some(_) => return Ok(()),
             // The only unsolicited turn is the introduction in a newly created user DM.
-            None => members
-                .first()
+            None => chat
+                .bot_ids()
+                .next()
                 .ok_or_else(|| anyhow!("unknown_bot: empty direct chat"))?
-                .clone(),
+                .to_owned(),
         };
-        if chat["archived"] == true
+        if chat.archived()
             || sessions.active.lock().unwrap().contains_key(&bot)
             || store.tx(|repos, _| repos.reviews.pending_for(&bot))?
         {

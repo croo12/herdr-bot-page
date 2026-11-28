@@ -62,7 +62,7 @@ pub(crate) fn run_chat_turn(
         name = profile.name,
         bot_id = profile.id.as_str(),
         instruction = profile.instruction,
-        members = room.members(),
+        members = room.bot_ids().collect::<Vec<_>>(),
     );
     run_or_resume_prompt(sessions, bot, pane, Some(&prompt))?;
     // Esc can finish the provider turn before the answer transaction commits.

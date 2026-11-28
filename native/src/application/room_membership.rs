@@ -1,3 +1,4 @@
+use crate::domain::participant::Participant;
 use crate::{
     domain::{bot::BotId, strings},
     infrastructure::AgentSessions,
@@ -16,27 +17,26 @@ pub(crate) fn delete_chats(
     let ids = strings(&params["chatIds"]);
     let mut deleted = vec![];
     for id in ids {
-        let chat = store.tx(|repos, _| repos.chats.get(&id))?;
+        let chat = store.tx(|repos, _| repos.chats.snapshot(&id))?;
         anyhow::ensure!(
-            crate::domain::visible_to(&chat, None),
+            chat.visible_to(&Participant::User),
             "invalid_args: not a participant"
         );
-        let related_directs = store.tx(|repos, _| {
-            Ok(repos
+        let related_direct_ids = store.tx(|repos, _| {
+            repos
                 .chats
-                .list()?
+                .channels_for_bot(&id)?
                 .into_iter()
-                .filter(|chat| {
-                    chat["kind"] == "direct" && strings(&chat["memberIds"]).contains(&id)
-                })
-                .collect::<Vec<_>>())
+                .filter(|chat| chat.is_direct())
+                .map(|chat| chat.id().map(str::to_owned))
+                .collect::<Result<Vec<_>>>()
         })?;
         if sessions.active.lock().unwrap().iter().any(|(bot, turn)| {
-            bot == &id || turn.chat == id || related_directs.iter().any(|dm| dm["id"] == turn.chat)
+            bot == &id || turn.chat == id || related_direct_ids.contains(&turn.chat)
         }) {
             bail!("bot_not_ready: {id} has an active turn")
         }
-        if chat["kind"] == "bot" {
+        if chat.is_bot() {
             let session = store.tx(|repos, _| repos.bots.session(&BotId::from(id.as_str())))?;
             let agents = sessions.herdr.list_agents()?;
             if let Some(pane) = session.pane_id.as_deref().filter(|pane| {
@@ -52,25 +52,19 @@ pub(crate) fn delete_chats(
             }
         }
         store.tx(|repos, events| {
-            for mut room in repos.chats.list()? {
-                let mut members = strings(&room["memberIds"]);
-                if members.contains(&id) {
-                    if room["kind"] == "direct" {
-                        // Keep the history when a participant is deleted. A new bot reusing
-                        // the name must never inherit that participant's old conversation.
-                        repos.chats.archive_direct(&room, events)?;
-                        continue;
-                    }
-                    members.retain(|member| member != &id);
-                    release_removed_members(
-                        repos,
-                        events,
-                        crate::domain::need(&room, "id")?,
-                        &members,
-                    )?;
-                    room["memberIds"] = json!(members);
-                    repos.chats.save(&room)?;
+            for channel in repos.chats.channels_for_bot(&id)? {
+                if channel.is_direct() {
+                    // A new bot reusing the same ID must not inherit this conversation.
+                    repos.chats.archive_direct(channel, events)?;
+                    continue;
                 }
+                let remaining: Vec<_> = channel
+                    .bot_ids()
+                    .filter(|member| *member != id)
+                    .map(str::to_owned)
+                    .collect();
+                release_removed_members(repos, events, channel.id()?, &remaining)?;
+                repos.chats.save_room_members(channel, &remaining)?;
             }
             repos.chats.delete(&id)?;
             repos.chats.notify_list_changed(events)?;
@@ -96,7 +90,7 @@ pub(crate) fn set_members(
         let snapshot =
             rooms::room_with_members(repos, crate::domain::need(params, "roomId")?, &members)?;
         release_removed_members(repos, events, snapshot.id()?, &members)?;
-        repos.chats.save_snapshot(&snapshot, events)?;
+        let snapshot = repos.chats.save_snapshot(snapshot, events)?;
         Ok(serde_json::to_value(snapshot)?)
     })
 }

@@ -1,5 +1,5 @@
 use crate::{
-    domain::{bot::BotId, chat::RoomDraft, id},
+    domain::{bot::BotId, channel::Channel, chat::RoomDraft},
     storage::{ChatSnapshot, Repositories, Store},
 };
 use anyhow::{bail, ensure, Result};
@@ -14,8 +14,8 @@ pub(crate) fn create_room(store: &Store, draft: &RoomDraft) -> Result<ChatSnapsh
             return Ok(existing);
         }
         validate_members(repos, &draft.member_ids)?;
-        ensure!(!draft.name.trim().is_empty(), "invalid_args: missing name");
-        repos.insert_room(&format!("room-{}", id()), draft, events)
+        let room = Channel::room(&draft.name)?;
+        repos.insert_room(&room, draft, events)
     })
 }
 pub(crate) fn room_with_members(
@@ -26,7 +26,7 @@ pub(crate) fn room_with_members(
     validate_members(repos, members)?;
     let mut room = repos.chats.snapshot(room_id)?;
     ensure!(room.is_room(), "unknown_room: expected a room");
-    room.set_members(members);
+    room.set_bot_members(members);
     Ok(room)
 }
 fn validate_members(repos: &Repositories, members: &[String]) -> Result<()> {

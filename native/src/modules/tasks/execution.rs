@@ -1,9 +1,11 @@
 use crate::{
     domain::{
         bot::BotId,
+        message::Message,
+        participant::Participant,
         task::{Execution, Outcome, StepState, Task, TaskStatus},
     },
-    storage::{EntrySnapshot, Events, Repositories, Store},
+    storage::{EntrySnapshot, Events, MessageMetadata, Repositories, Store},
 };
 use anyhow::{bail, ensure, Context, Result};
 
@@ -73,7 +75,7 @@ pub(crate) fn control(
                 execution.detail = None;
                 execution.pause_after_step = Some(false);
                 ensure!(
-                    repos.chats.snapshot(room)?.has_member(assignee),
+                    repos.chats.snapshot(room)?.has_bot(assignee),
                     "invalid_args: the assigned bot is no longer in the room"
                 );
                 task.status = TaskStatus::InProgress;
@@ -118,7 +120,7 @@ pub(crate) fn report(store: &Store, report: &StepReport<'_>) -> Result<EntrySnap
         ensure!(
             execution.pane_id.as_deref() == Some(pane)
                 && registered.session.pane_id.as_deref() == Some(pane)
-                && repos.chats.snapshot(room)?.has_member(assignee),
+                && repos.chats.snapshot(room)?.has_bot(assignee),
             "invalid_args: only the assigned room bot can report this step"
         );
         if execution.last_report_attempt.as_deref() == Some(attempt)
@@ -149,11 +151,12 @@ pub(crate) fn report(store: &Store, report: &StepReport<'_>) -> Result<EntrySnap
         execution.last_report_attempt = Some(attempt.into());
         execution.outcome = Some(outcome);
         execution.pause_after_step = Some(false);
-        repos.append(
-            room,
-            EntrySnapshot::bot_message(assignee, &registered.bot.name, summary, Some(entry_id)),
-            events,
-        )?;
+        let message = Message::new(room.into(), Participant::Bot(registered.bot.id), summary);
+        let metadata = MessageMetadata {
+            reply_to: Some(entry_id),
+            ..Default::default()
+        };
+        repos.append_message(&message, &registered.bot.name, &metadata, events)?;
         save_task(repos, events, room, &mut entry, task)?;
         Ok(entry)
     })

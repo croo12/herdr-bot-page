@@ -265,6 +265,78 @@ fn quick_create_registers_an_existing_agent_and_greets_in_its_direct_chat() {
 }
 
 #[test]
+fn direct_titles_follow_the_other_participant_and_rooms_keep_their_own_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let fake = compile_herdr_fixture(home);
+    std::fs::write(home.join("two-bots"), "").unwrap();
+    let _host = start(home, &fake);
+    let call = |method, params| ipc::request(home, method, &params).unwrap();
+    for (id, pane, name) in [("tester", "w1:p1", "Tester"), ("peer", "w1:p2", "Peer")] {
+        call(
+            "bot.create",
+            json!({"id":id,"name":name,"adoptPaneId":pane}),
+        );
+    }
+    let first = call("chat.openDirect", json!({"botId":"peer","paneId":"w1:p1"}));
+    let second = call(
+        "chat.openDirect",
+        json!({"botId":"tester","paneId":"w1:p2"}),
+    );
+    assert_eq!(first["id"], second["id"]);
+    assert_eq!(first["name"], "Peer");
+    assert_eq!(second["name"], "Tester");
+
+    let direct = call("chat.openDirect", json!({"botId":"tester"}));
+    let id = &direct["id"];
+    std::fs::write(home.join("delayed-stage"), "working").unwrap();
+    call(
+        "message.send",
+        json!({"chatId":id,"text":"searchable text"}),
+    );
+    call(
+        "chat.updateProfile",
+        json!({"chatId":"tester","name":"Reviewer"}),
+    );
+    let reopened = call("chat.openDirect", json!({"botId":"tester"}));
+    assert_eq!(reopened["id"], *id);
+    assert_eq!(reopened["name"], "Reviewer");
+    for chats in [
+        call("chat.list", Value::Null),
+        call("chat.search", json!({"query":"Reviewer"})),
+    ] {
+        let summary = chats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == *id)
+            .unwrap();
+        assert_eq!(summary["name"], "Reviewer");
+    }
+    assert_eq!(
+        call("message.search", json!({"query":"searchable text"}))[0]["chatName"],
+        "Reviewer"
+    );
+    assert!(ipc::request(
+        home,
+        "chat.updateProfile",
+        &json!({"chatId":id,"name":"Custom"})
+    )
+    .is_err());
+    let room = call(
+        "room.create",
+        json!({"name":"Design","memberIds":["tester"]}),
+    );
+    assert_eq!(
+        call(
+            "chat.updateProfile",
+            json!({"chatId":room["chat"]["id"],"name":"Planning"})
+        )["name"],
+        "Planning"
+    );
+}
+
+#[test]
 fn each_bot_discovers_its_own_direct_messages_after_a_host_restart() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();

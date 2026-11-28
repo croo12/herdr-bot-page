@@ -1,5 +1,9 @@
-use super::EntrySnapshot;
-use crate::domain::prompt::{PendingPrompt, PermissionReview, PromptAnswer};
+use super::{EntrySnapshot, Events, MessageMetadata, Repositories};
+use crate::domain::{
+    message::Message,
+    participant::Participant,
+    prompt::{PendingPrompt, PermissionReview, PromptAnswer},
+};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
@@ -97,16 +101,6 @@ impl EntrySnapshot {
         false
     }
 
-    pub(crate) fn review_reply(&self, review: &PermissionReview) -> Self {
-        Self(json!({
-            "kind": "send-message",
-            "author": {"id": review.reviewer_id, "name": review.name},
-            "replyTo": self.0["id"],
-            "permissionDecision": review.decision,
-            "message": {"type": "text", "content": review.reason},
-        }))
-    }
-
     pub(crate) fn answer_prompt(&mut self, answer: &PromptAnswer<'_>) {
         self.0["answer"] = match answer {
             PromptAnswer::Option(option) => {
@@ -116,5 +110,25 @@ impl EntrySnapshot {
             PromptAnswer::Text(text) => json!({"kind": "text", "text": text}),
         };
         self.0["status"] = "answered".into();
+    }
+}
+
+impl Repositories<'_> {
+    pub fn append_review_reply(
+        &self,
+        channel: &str,
+        prompt_id: &str,
+        review: &PermissionReview,
+        events: &mut Events,
+    ) -> Result<()> {
+        let author = Participant::Bot(review.reviewer_id.as_str().into());
+        let message = Message::new(channel.into(), author, review.reason.as_str());
+        let metadata = MessageMetadata {
+            reply_to: Some(prompt_id),
+            review_decision: Some(review.decision),
+            ..Default::default()
+        };
+        self.append_message(&message, &review.name, &metadata, events)?;
+        Ok(())
     }
 }

@@ -1,5 +1,6 @@
-use super::Events;
-use crate::domain::{need, new_chat};
+use super::{ChatSnapshot, Events};
+use crate::domain::participant::Participant;
+use crate::domain::{channel::Channel, need};
 use anyhow::anyhow;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -15,7 +16,7 @@ impl<'db> Chats<'db> {
             Some(other) => format!("dm:bots:{other}:{bot}"),
         }
     }
-    pub(crate) fn direct(&self, bot: &str, peer: Option<&str>) -> Result<Option<Value>> {
+    pub(super) fn direct(&self, bot: &str, peer: Option<&str>) -> Result<Option<Value>> {
         Ok(self
             .db
             .query_row(
@@ -26,16 +27,27 @@ impl<'db> Chats<'db> {
             .optional()?)
     }
 
-    pub(crate) fn archive_direct(&self, chat: &Value, events: &mut Events) -> Result<()> {
-        let mut archived = chat.clone();
+    pub(crate) fn archive_direct(
+        &self,
+        chat: super::ChatSnapshot,
+        events: &mut Events,
+    ) -> Result<()> {
+        if chat.archived() {
+            return Ok(());
+        }
+        let mut archived = if chat.visible_to(&Participant::User) {
+            self.user_channel(chat.id()?)?.0
+        } else {
+            chat.0
+        };
         archived["directPair"] = Value::Null;
         archived["archived"] = true.into();
         self.db
-            .execute("DELETE FROM inbox WHERE chat=?", [need(chat, "id")?])?;
+            .execute("DELETE FROM inbox WHERE chat=?", [need(&archived, "id")?])?;
         self.save_changed(&archived, events)
     }
 
-    pub(crate) fn open_direct(
+    pub(super) fn open_direct(
         &self,
         bot: &str,
         peer: Option<&str>,
@@ -55,21 +67,22 @@ impl<'db> Chats<'db> {
             members.push(other);
         }
         members.sort_unstable();
-        if let Some(row) = self.direct(bot, peer)? {
+        if let Some(mut row) = self.direct(bot, peer)? {
+            row["name"] = profile["name"].clone();
             return Ok(row);
         }
-        let id = format!("dm:{}", crate::domain::id());
-        let mut row = new_chat(
-            &id,
-            "direct",
-            &serde_json::json!({"name":profile["name"],"memberIds":members,"avatarColor":profile["avatarColor"]}),
-        );
+        let mut row = ChatSnapshot::from_channel(
+            &Channel::direct(),
+            &serde_json::json!({"memberIds":members,"avatarColor":profile["avatarColor"]}),
+        )
+        .0;
         row["directPair"] = Self::direct_pair(bot, peer).into();
         row["includesUser"] = peer.is_none().into();
         self.save(&row)?;
         if peer.is_none() {
             self.notify_list_changed(events)?;
         }
+        row["name"] = profile["name"].clone();
         Ok(row)
     }
     pub(crate) fn open_user_direct_id(
@@ -93,11 +106,19 @@ impl<'db> Chats<'db> {
         Ok(rows)
     }
     pub(crate) fn visible_list(&self) -> Result<Vec<Value>> {
+        let mut query = self
+            .db
+            .prepare("SELECT data FROM bots UNION ALL SELECT data FROM user_channels")?;
+        let rows = query.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn user_channel(&self, id: &str) -> Result<ChatSnapshot> {
         Ok(self
-            .list()?
-            .into_iter()
-            .filter(|chat| crate::domain::visible_to(chat, None))
-            .collect())
+            .db
+            .query_row("SELECT data FROM user_channels WHERE id=?", [id], |row| {
+                Ok(ChatSnapshot(row.get(0)?))
+            })?)
     }
     pub(crate) fn notify_list_changed(&self, events: &mut Events) -> Result<()> {
         events.record("chat.listChanged", Value::Array(self.visible_list()?));
@@ -135,10 +156,22 @@ impl<'db> Chats<'db> {
     }
     pub(crate) fn save_changed(&self, chat: &Value, events: &mut Events) -> Result<()> {
         self.save(chat)?;
-        if crate::domain::visible_to(chat, None) {
-            events.record("chat.changed", chat.clone());
-        }
+        self.publish_change(ChatSnapshot(chat.clone()), events)?;
         Ok(())
+    }
+
+    pub(super) fn publish_change(
+        &self,
+        mut chat: ChatSnapshot,
+        events: &mut Events,
+    ) -> Result<ChatSnapshot> {
+        if chat.visible_to(&Participant::User) {
+            if chat.is_direct() && !chat.archived() {
+                chat = self.user_channel(chat.id()?)?;
+            }
+            events.record("chat.changed", chat.0.clone());
+        }
+        Ok(chat)
     }
 
     pub(crate) fn by_pane(&self, pane: &str) -> Result<super::ChatSnapshot> {
@@ -168,6 +201,20 @@ impl<'db> Chats<'db> {
         )?;
         Ok(())
     }
+    pub fn channels_for_bot(&self, bot: &str) -> Result<Vec<ChatSnapshot>> {
+        let mut query = self.db.prepare(
+            "SELECT data FROM chats WHERE json_extract(data, '$.kind') IN ('room','direct')
+             AND EXISTS (SELECT 1 FROM json_each(data, '$.memberIds') WHERE value = ?)",
+        )?;
+        let rows = query.query_map([bot], |row| Ok(ChatSnapshot(row.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_room_members(&self, mut room: ChatSnapshot, bot_ids: &[String]) -> Result<()> {
+        room.set_bot_members(bot_ids);
+        self.save(&room.0)
+    }
+
     pub(crate) fn delete(&self, id: &str) -> Result<()> {
         self.db.execute("DELETE FROM bots WHERE id=?", [id])?;
         self.db.execute("DELETE FROM chats WHERE id=?", [id])?;
