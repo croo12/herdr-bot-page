@@ -162,3 +162,15 @@ test("isSafeLinkHref allows http(s)/mailto, rejects everything else", () => {
   assert.equal(isSafeLinkHref("javascript:alert(1)"), false);
   assert.equal(isSafeLinkHref("data:text/html,x"), false);
 });
+
+test("keeps nested task lists, the first ordered number and the inner code fence", () => {
+  const [list, code] = parseMarkdown(
+    ["3. Review", "   - [x] Built", "", "~~~~js", "```", "~~~~"].join("\n"),
+  );
+  assert.ok(list?.type === "list");
+  assert.equal(list.start, 3);
+  const nested = list.items[0]?.blocks[1];
+  assert.ok(nested?.type === "list");
+  assert.equal(nested.items[0]?.checked, true);
+  assert.deepEqual(code, { type: "codeBlock", lang: "js", code: "```" });
+});

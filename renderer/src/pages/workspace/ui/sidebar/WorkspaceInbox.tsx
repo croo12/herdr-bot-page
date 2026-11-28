@@ -1,3 +1,4 @@
+import { draftPreview } from "#features/compose-message";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Inbox } from "lucide-react";
@@ -73,7 +74,12 @@ function InboxItems({ close }: { close(): void }) {
               chatId: chat.id,
               entryId: null,
               label: chat.name,
-              text: view === "working" ? chat.bot?.cwd : chat.lastMessagePreview,
+              text:
+                view === "drafts"
+                  ? draftPreview(drafts.get(chat.id))
+                  : view === "working"
+                    ? chat.bot?.cwd
+                    : chat.lastMessagePreview,
             }));
   return (
     <div className="grid gap-3">

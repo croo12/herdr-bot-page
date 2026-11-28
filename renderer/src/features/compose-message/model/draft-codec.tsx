@@ -12,7 +12,7 @@
  * Pure/DOM-free so it's unit-testable against plain strings (`renderer/test/composer-draft-codec.test.tsx`).
  */
 import type { DocNode } from "./rich-text.tsx";
-import { isDocEmpty } from "./rich-text.tsx";
+import { buildMessagePayload, isDocEmpty } from "./rich-text.tsx";
 
 export interface StagedAttachmentDraft {
   readonly path: string;
@@ -50,6 +50,14 @@ function isComposerDraftState(value: unknown): value is ComposerDraftState {
   if (candidate["doc"] == null || typeof candidate["doc"] !== "object") return false;
   if (!Array.isArray(candidate["attachments"])) return false;
   return candidate["attachments"].every(isStagedAttachmentDraft);
+}
+
+export function draftPreview(value: string): string {
+  const { doc, attachments } = decodeDraft(value);
+  return (
+    buildMessagePayload(doc, () => null).text.trim() ||
+    attachments.map((file) => file.filename).join(", ")
+  );
 }
 
 export function isDraftEmpty(state: ComposerDraftState): boolean {

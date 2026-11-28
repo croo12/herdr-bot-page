@@ -24,13 +24,19 @@ impl<'db> Prompts<'db> {
     }
 
     pub(crate) fn visible_pending(&self) -> Result<Vec<PendingPromptLocation>> {
-        let mut statement=self.db.prepare(
-          "SELECT entry.chat, json_extract(entry.data,'$.id'), json_extract(entry.data,'$.prompt.question'), json_extract(bot.data,'$.name')
-           FROM entries entry JOIN user_channels channel ON channel.id=entry.chat
-           JOIN user_bot_profiles bot ON bot.id=coalesce(json_extract(entry.data,'$.promptTargetId'),json_extract(entry.data,'$.author.id'))
-           WHERE json_extract(entry.data,'$.kind')='prompt' AND json_extract(entry.data,'$.status')='pending'
-           AND json_extract(entry.data,'$.prompt.signature')=json_extract(bot.data,'$.bot.pendingPrompt.signature')
-           ORDER BY entry.rowid")?;
+        let mut statement = self.db.prepare(
+            "SELECT entry.chat, json_extract(entry.data, '$.id'),
+                    json_extract(entry.data, '$.prompt.question'), json_extract(bot.data, '$.name')
+             FROM entries AS entry
+             JOIN user_channels AS channel ON channel.id = entry.chat
+             JOIN user_bot_profiles AS bot ON bot.id = coalesce(
+                 json_extract(entry.data, '$.promptTargetId'), json_extract(entry.data, '$.author.id'))
+             WHERE json_extract(entry.data, '$.kind') = 'prompt'
+               AND json_extract(entry.data, '$.status') = 'pending'
+               AND json_extract(entry.data, '$.prompt.signature') =
+                   json_extract(bot.data, '$.bot.pendingPrompt.signature')
+             ORDER BY entry.rowid",
+        )?;
         let locations = statement
             .query_map([], |row| {
                 Ok(PendingPromptLocation {
@@ -220,5 +226,37 @@ impl Repositories<'_> {
         };
         self.append_message(&message, &review.name, &metadata, events)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_locations_only_include_live_requests_addressed_to_the_user() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        crate::storage::Store::open(home.path(), |_| {})?.tx(|repos, _| {
+            for (channel, visible) in [("shared", true), ("bot-dm", false)] {
+                repos.chats.save(&json!({"id":channel,"kind":"direct","includesUser":visible}))?;
+            }
+            for (id, awaiting) in [("one",true),("two",true),("reviewed",false)] {
+                let response = awaiting.then(|| json!({"reason":"approval"}));
+                repos.chats.save(&json!({"kind":"bot","id":id,"name":id,"bot":{"status":"blocked","pendingPrompt":{"signature":"live"}},"awaitingUserResponse":response}))?;
+            }
+            for (index, (channel, author, signature, status)) in [
+                ("shared","one","live","pending"), ("shared","two","live","pending"),
+                ("shared","one","old","pending"), ("shared","one","live","answered"),
+                ("bot-dm","one","live","pending"), ("shared","reviewed","live","pending"),
+            ].into_iter().enumerate() {
+                let entry = json!({"id":format!("entry-{index}"),"kind":"prompt","status":status,
+                    "author":{"id":"reviewer"},"promptTargetId":author,"prompt":{"question":"Run tests?","signature":signature}});
+                repos.transcript.insert(channel, index as i64 + 1, &entry)?;
+            }
+            let visible = repos.prompts.visible_pending()?;
+            let locations: Vec<_> = visible.iter().map(|item| (item.bot_name.as_str(),item.entry_id.as_str())).collect();
+            assert_eq!(locations,[("one","entry-0"),("two","entry-1")]);
+            Ok(())
+        })
     }
 }

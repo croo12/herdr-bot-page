@@ -192,7 +192,12 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
               <div
                 key={row.key}
                 data-entry-id={row.entry.id}
-                className={styles["hb-prompt-history"]}
+                className={[
+                  styles["hb-prompt-history"],
+                  highlightId === row.entry.id && styles["hb-transcript-row--highlight"],
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
               >
                 <PromptCard
                   client={client}

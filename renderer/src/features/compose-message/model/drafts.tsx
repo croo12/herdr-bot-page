@@ -9,6 +9,8 @@
  * Pure storage abstraction (`DraftStorage`) so the logic is testable without a real `localStorage`.
  */
 
+import { createComposerActivity } from "./composer-activity.tsx";
+
 const STORAGE_KEY_PREFIX = "herdr-bot.draft.";
 
 export interface DraftStorage {
@@ -33,6 +35,8 @@ export function createMemoryDraftStorage(): DraftStorage {
 }
 
 export interface DraftStore {
+  readonly activity: ReturnType<typeof createComposerActivity>;
+  subscribe(chatId: string, listener: (value: string) => void): () => void;
   get(chatId: string): string;
   set(chatId: string, text: string): void;
   clear(chatId: string): void;
@@ -40,7 +44,18 @@ export interface DraftStore {
 
 export function createDraftStore(storage: DraftStorage = createBrowserDraftStorage()): DraftStore {
   const key = (chatId: string): string => `${STORAGE_KEY_PREFIX}${chatId}`;
+  const listeners = new Map<string, Set<(value: string) => void>>();
   return {
+    activity: createComposerActivity(),
+    subscribe(chatId, listener) {
+      const current = listeners.get(chatId) ?? new Set();
+      current.add(listener);
+      listeners.set(chatId, current);
+      return () => {
+        current.delete(listener);
+        if (!current.size) listeners.delete(chatId);
+      };
+    },
     get(chatId) {
       try {
         return storage.getItem(key(chatId)) ?? "";
@@ -55,13 +70,10 @@ export function createDraftStore(storage: DraftStorage = createBrowserDraftStora
       } catch {
         // best-effort persistence only -- a full disk/blocked storage must not crash the composer.
       }
+      for (const listener of listeners.get(chatId) ?? []) listener(text);
     },
     clear(chatId) {
-      try {
-        storage.removeItem(key(chatId));
-      } catch {
-        // see set()
-      }
+      this.set(chatId, "");
     },
   };
 }

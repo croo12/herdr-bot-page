@@ -50,3 +50,34 @@ test("a throwing storage degrades to empty/no-op rather than crashing", () => {
   assert.doesNotThrow(() => store.set("chat-1", "x"));
   assert.doesNotThrow(() => store.clear("chat-1"));
 });
+
+test("a remounted composer receives late changes only for its own chat", () => {
+  const store = createDraftStore(createMemoryDraftStorage());
+  const values: string[] = [];
+  const stop = store.subscribe("room", (value) => values.push(value));
+  store.set("dm", "private");
+  store.set("room", "attachment");
+  store.clear("room");
+  stop();
+  store.set("room", "next");
+  assert.deepEqual(values, ["attachment", ""]);
+  assert.equal(store.get("dm"), "private");
+});
+
+test("concurrent stages and retry tokens are scoped to the originating chat", () => {
+  const { activity } = createDraftStore(createMemoryDraftStorage());
+  assert.ok(activity.beginStage("room"));
+  assert.ok(activity.beginStage("room"));
+  assert.ok(activity.beginSend("dm"));
+  activity.finishStage("room");
+  assert.equal(activity.beginSend("room"), false);
+  activity.finishStage("room");
+  assert.ok(activity.beginSend("room"));
+  assert.equal(activity.beginSend("room"), false);
+  assert.equal(activity.beginStage("room"), false);
+  const first = activity.nonce("room", "payload");
+  activity.finishSend("room");
+  assert.equal(activity.nonce("room", "payload"), first);
+  activity.sent("room");
+  assert.notEqual(activity.nonce("room", "payload"), first);
+});

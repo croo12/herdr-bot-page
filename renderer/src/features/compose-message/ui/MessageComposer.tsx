@@ -1,5 +1,5 @@
 /** Sends rich text, mentions, attachments and replies, with a draft per chat. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { Document } from "@tiptap/extension-document";
@@ -54,18 +54,16 @@ export function MessageComposer({
   const toast = useToast();
   const replyHandle = useReplyTarget(chatId);
 
-  const pendingSend = useRef(false);
-  const lastAttempt = useRef<{ key: string; nonce: string } | null>(null);
-  const stagingCount = useRef(0);
-  const [staging, setStaging] = useState(false);
-  const [sending, setSending] = useState(false);
+  const { activity } = drafts;
+  const sending = useSyncExternalStore(activity.subscribe, () => activity.isSending(chatId));
+  const staging = useSyncExternalStore(activity.subscribe, () => activity.isStaging(chatId));
+  const appliedDraft = useRef<string | null>(null);
   const [hasContent, setHasContent] = useState(false);
   const [attachments, setAttachmentsState] = useState<readonly StagedAttachmentDraft[]>([]);
 
   // Refs below exist so the editor's extensions (built once, see `useEditor(..., [])`) and the
   // Suggestion plugin's `items()` (created once by Tiptap, see mention-suggestion.tsx) always read the
   // *current* chatId/members/callbacks without needing to recreate the editor on every render.
-  const chatIdRef = useRef(chatId);
   const attachmentsRef = useRef<readonly StagedAttachmentDraft[]>([]);
   const membersRef = useRef<readonly MentionMember[]>([]);
   const placeholderRef = useRef("");
@@ -76,7 +74,9 @@ export function MessageComposer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   function persistDraft(doc: DocNode): void {
-    drafts.set(chatIdRef.current, encodeDraft({ doc, attachments: attachmentsRef.current }));
+    const value = encodeDraft({ doc, attachments: attachmentsRef.current });
+    appliedDraft.current = value;
+    drafts.set(chatId, value);
   }
 
   function setAttachments(next: readonly StagedAttachmentDraft[]): void {
@@ -86,9 +86,7 @@ export function MessageComposer({
   }
 
   async function stageFiles(files: FileList | readonly File[] | null | undefined): Promise<void> {
-    if (files == null || pendingSend.current) return;
-    stagingCount.current += 1;
-    setStaging(true);
+    if (files == null || !activity.beginStage(chatId)) return;
     try {
       for (const file of Array.from(files)) {
         const rejection = validateAttachmentCandidate({ size: file.size });
@@ -104,20 +102,17 @@ export function MessageComposer({
             continue;
           }
           const staged = { path: result.path, filename: file.name, size: file.size };
-          if (editor.isDestroyed) {
-            const saved = decodeDraft(drafts.get(chatId));
-            drafts.set(
-              chatId,
-              encodeDraft({ ...saved, attachments: [...saved.attachments, staged] }),
-            );
-          } else setAttachments([...attachmentsRef.current, staged]);
+          const saved = decodeDraft(drafts.get(chatId));
+          drafts.set(
+            chatId,
+            encodeDraft({ ...saved, attachments: [...saved.attachments, staged] }),
+          );
         } catch {
           toast.show(t(attachmentErrorMessageKey("failed")));
         }
       }
     } finally {
-      stagingCount.current -= 1;
-      setStaging(stagingCount.current > 0);
+      activity.finishStage(chatId);
     }
   }
 
@@ -132,14 +127,11 @@ export function MessageComposer({
   }
 
   async function send(): Promise<void> {
-    if (pendingSend.current || stagingCount.current > 0) return;
-    const activeChatId = chatIdRef.current;
     const doc = editor.getJSON() as unknown as DocNode;
     if (isDocEmpty(doc) && attachmentsRef.current.length === 0) return;
 
-    const submitted = drafts.get(activeChatId);
-    pendingSend.current = true;
-    setSending(true);
+    if (!activity.beginSend(chatId)) return;
+    const submitted = drafts.get(chatId);
     try {
       const resolveMentionName: MentionNameResolver = (id) =>
         contacts.find((candidate) => candidate.id === id)?.name ?? null;
@@ -158,26 +150,19 @@ export function MessageComposer({
       }
 
       const replyTo = replyHandle.target?.entryId;
-      const key = JSON.stringify([activeChatId, payload, replyTo, attachmentPaths]);
-      if (lastAttempt.current?.key !== key)
-        lastAttempt.current = { key, nonce: crypto.randomUUID() };
+      const key = JSON.stringify([payload, replyTo, attachmentPaths]);
       await client.call("message.send", {
-        chatId: activeChatId,
+        chatId,
         text: payload.text,
         ...(payload.richText == null ? {} : { richText: payload.richText }),
         ...(replyTo == null ? {} : { replyTo }),
         ...(attachmentPaths == null ? {} : { attachmentPaths }),
-        clientNonce: lastAttempt.current.nonce,
+        clientNonce: activity.nonce(chatId, key),
       });
 
-      lastAttempt.current = null;
-      if (drafts.get(activeChatId) === submitted) {
-        if (!editor.isDestroyed) {
-          editor.commands.clearContent(true);
-          setAttachments([]);
-          setHasContent(false);
-        }
-        drafts.clear(activeChatId);
+      activity.sent(chatId);
+      if (drafts.get(chatId) === submitted) {
+        drafts.clear(chatId);
         replyHandle.clear();
       }
     } catch (error) {
@@ -185,8 +170,7 @@ export function MessageComposer({
         t("composer.send.error") + " " + (error instanceof Error ? error.message : String(error)),
       );
     } finally {
-      pendingSend.current = false;
-      setSending(false);
+      activity.finishSend(chatId);
     }
   }
 
@@ -269,18 +253,23 @@ export function MessageComposer({
   // NOT on `chat` (a `ChatSummary` object that changes identity on almost any unrelated update, e.g. a
   // new message arriving) -- so activity in the open chat never resets an in-progress draft.
   useEffect(() => {
-    chatIdRef.current = chatId;
-    const decoded: ComposerDraftState = decodeDraft(drafts.get(chatId));
-    editor.commands.setContent(decoded.doc as unknown as JSONContent, { emitUpdate: false });
-    attachmentsRef.current = decoded.attachments;
-    // oxlint-disable-next-line react/set-state-in-effect -- Restore the draft and attachment UI together after switching chats.
-    setAttachmentsState(decoded.attachments);
-    setHasContent(!isDocEmpty(decoded.doc));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- chatId drives this, not `drafts`/`editor` identity
-  }, [chatId]);
+    function restore(value: string) {
+      if (value === appliedDraft.current) return;
+      appliedDraft.current = value;
+      const decoded: ComposerDraftState = decodeDraft(value);
+      if (!editor.state.doc.eq(editor.schema.nodeFromJSON(decoded.doc))) {
+        editor.commands.setContent(decoded.doc as unknown as JSONContent, { emitUpdate: false });
+      }
+      attachmentsRef.current = decoded.attachments;
+      setAttachmentsState(decoded.attachments);
+      setHasContent(!isDocEmpty(decoded.doc));
+    }
+    restore(drafts.get(chatId));
+    return drafts.subscribe(chatId, restore);
+  }, [chatId, drafts, editor]);
 
   useEffect(() => {
-    editor.setEditable(!sending);
+    editor.setEditable(!sending, false);
   }, [editor, sending]);
 
   if (chat == null) return null;

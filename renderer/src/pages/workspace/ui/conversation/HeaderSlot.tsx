@@ -63,7 +63,9 @@ export function HeaderSlot({ chatId }: { chatId: string }) {
             />
           )}
           <span className={styles["hb-conversation-title"]}>{chat.name}</span>
-          {subtitle && <span className={styles["hb-conversation-subtitle"]}>{subtitle}</span>}
+          {chat.kind === "direct" && subtitle && (
+            <span className={styles["hb-conversation-subtitle"]}>{subtitle}</span>
+          )}
         </button>
         <div className={styles["hb-conversation-header-actions"]}>
           <ConversationTools key={chat.id} chat={chat} />
