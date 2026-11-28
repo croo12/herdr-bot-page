@@ -294,10 +294,22 @@ export interface AppApiMethods {
     params: { chatId: string; entryId: string; previousStatus: TaskStatus; status: TaskStatus };
     result: TranscriptEntry;
   };
+  "bookmark.list": {
+    params: void;
+    result: readonly { chatId: string; entryId: string; preview: string }[];
+  };
+  "bookmark.set": { params: { chatId: string; entryId: string; saved: boolean }; result: null };
+  "prompt.pendingLocations": {
+    params: void;
+    result: readonly { chatId: string; entryId: string; question: string; botName: string }[];
+  };
   "task.list": { params: { chatId: string }; result: TranscriptEntry[] };
   "task.run": { params: TaskControlParams & { assigneeId: string }; result: TranscriptEntry };
   "task.pause": { params: TaskControlParams; result: TranscriptEntry };
-  "message.search": { params: { readonly query?: string }; result: readonly MessageSearchHit[] };
+  "message.search": {
+    params: { readonly query?: string; readonly chatId?: string };
+    result: readonly MessageSearchHit[];
+  };
 
   "bot.create": { params: CreateBotParams; result: { readonly chat: ChatSummary } };
   /** `provider` is required, as are `model`/`reasoningEffort` whenever that provider supports choosing

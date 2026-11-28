@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { closeNewMenu } from "./dialogs/dialogs-store.tsx";
 import { useStoreContext } from "./store/StoreProvider.tsx";
 
 export function useActiveChat() {
@@ -7,7 +8,16 @@ export function useActiveChat() {
   const setActiveChatId = useCallback(
     (chatId: string | null) => {
       const state = store.getState();
-      if (state.activeChatId !== chatId) store.setState({ ...state, activeChatId: chatId });
+      closeNewMenu();
+      if (state.activeChatId !== chatId)
+        store.setState({
+          ...state,
+          activeChatId: chatId,
+          previousChats: state.activeChatId
+            ? [...state.previousChats, state.activeChatId].slice(-100)
+            : state.previousChats,
+          nextChats: [],
+        });
     },
     [store],
   );

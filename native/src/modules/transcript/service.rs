@@ -95,32 +95,49 @@ pub(crate) struct MessageHit {
     timestamp_ms: Option<u64>,
     snippet: String,
 }
-pub(crate) fn search_messages(store: &Store, query: &str) -> Result<Vec<MessageHit>> {
-    let query = query.trim().to_lowercase();
+pub(crate) fn search_messages(
+    store: &Store,
+    query: &str,
+    chat_id: Option<&str>,
+) -> Result<Vec<MessageHit>> {
+    let query = query.trim();
     let mut hits = Vec::new();
     if query.is_empty() {
         return Ok(hits);
     }
+    let pattern = regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(true)
+        .build()?;
     store.tx(|repos, _| {
-        repos.transcript.visit_chat_messages(|chat, entry| {
-            let text = entry.content();
-            if chat.visible_to(&Participant::User) && text.to_lowercase().contains(&query) {
-                hits.push(MessageHit {
-                    chat_id: chat.id()?.to_owned(),
-                    chat_name: chat.name().to_owned(),
-                    entry_id: entry.id()?.to_owned(),
-                    role: if entry.kind() == "message" {
-                        "user"
-                    } else {
-                        "assistant"
-                    },
-                    author: entry.author_name().map(str::to_owned),
-                    timestamp_ms: entry.timestamp(),
-                    snippet: text.chars().take(240).collect(),
-                });
-            }
-            Ok(hits.len() < 100)
-        })
+        repos
+            .transcript
+            .visit_chat_messages(chat_id, |chat, entry| {
+                let text = entry.content();
+                if !chat.visible_to(&Participant::User) {
+                    return Ok(true);
+                }
+                if let Some(found) = pattern.find(text) {
+                    let start = text[..found.start()]
+                        .char_indices()
+                        .rev()
+                        .nth(59)
+                        .map_or(0, |(offset, _)| offset);
+                    hits.push(MessageHit {
+                        chat_id: chat.id()?.to_owned(),
+                        chat_name: chat.name().to_owned(),
+                        entry_id: entry.id()?.to_owned(),
+                        role: if entry.kind() == "message" {
+                            "user"
+                        } else {
+                            "assistant"
+                        },
+                        author: entry.author_name().map(str::to_owned),
+                        timestamp_ms: entry.timestamp(),
+                        snippet: text[start..].chars().take(240).collect(),
+                    });
+                }
+                Ok(hits.len() < 100)
+            })
     })?;
     Ok(hits)
 }

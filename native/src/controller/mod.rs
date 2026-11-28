@@ -123,6 +123,9 @@ impl Controller<'_> {
             && matches!(
                 method,
                 "prompt.answer"
+                    | "prompt.pendingLocations"
+                    | "bookmark.list"
+                    | "bookmark.set"
                     | "task.track"
                     | "task.assign"
                     | "task.setStatus"
@@ -133,6 +136,18 @@ impl Controller<'_> {
             bail!("invalid_args: this action requires the desktop app");
         }
         match method {
+            "prompt.pendingLocations" => self.store.tx(|repos,_| {
+              let locations=repos.prompts.visible_pending()?.into_iter().map(|prompt|json!({"chatId":prompt.chat_id,"entryId":prompt.entry_id,"question":prompt.question,"botName":prompt.bot_name})).collect::<Vec<_>>();
+              Ok(json!(locations))
+            }),
+            "bookmark.list" => self.store.tx(|repos,_| {
+                let bookmarks=repos.transcript.bookmarks()?.into_iter().map(|item|json!({"chatId":item.chat_id,"entryId":item.entry_id,"preview":item.preview})).collect::<Vec<_>>();
+                Ok(json!(bookmarks))
+            }),
+            "bookmark.set" => self.store.tx(|repos,_| {
+                repos.transcript.set_bookmark(need(&params,"chatId")?,need(&params,"entryId")?,params["saved"].as_bool().context("invalid_args: expected saved")?)?;
+                Ok(Value::Null)
+            }),
             "identity.get" => Ok(json!({"userName":self.user})),
             "host.status" => self.store.tx(|repos, _| {
                 Ok(json!({
@@ -255,7 +270,7 @@ impl Controller<'_> {
             }
             "message.search" => Ok(json!(transcript::search_messages(
                 self.store,
-                string_field(&params, "query")
+                string_field(&params, "query"), params["chatId"].as_str()
             )?)),
             "message.react" => {
                 let entry = transcript::react(

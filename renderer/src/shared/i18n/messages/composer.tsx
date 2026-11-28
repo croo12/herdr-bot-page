@@ -1,5 +1,12 @@
 /** Composer's catalog fragment. */
 export const en = {
+  "composer.templates": "Saved prompts",
+  "composer.templateNew": "New prompt",
+  "composer.templateEdit": "Edit",
+  "composer.templateName": "Name",
+  "composer.templateText": "Prompt text",
+  "composer.templateSave": "Save",
+  "composer.templateDelete": "Delete",
   "composer.placeholder.bot": "Message {chatName}",
   "composer.placeholder.room": "Message {chatName}",
   "composer.attach": "Attach a file",
@@ -15,6 +22,13 @@ export const en = {
 } as const;
 
 export const ko = {
+  "composer.templates": "저장한 프롬프트",
+  "composer.templateNew": "프롬프트 만들기",
+  "composer.templateEdit": "편집",
+  "composer.templateName": "이름",
+  "composer.templateText": "프롬프트 본문",
+  "composer.templateSave": "저장",
+  "composer.templateDelete": "삭제",
   // Korean particle rule: a bot is addressed like a person (dative 에게), a room like a place you
   // post into (locative 에). See placeholder.tsx.
   "composer.placeholder.bot": "{chatName}에게 메시지 보내기",

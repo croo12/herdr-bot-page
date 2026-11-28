@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { useQuery } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useActiveChat } from "../../model/useActiveChat.tsx";
 import { useChats } from "../../model/useChats.tsx";
@@ -17,7 +18,7 @@ import { PALETTE_ACTIONS, filterActions } from "../../model/palette/actions.tsx"
 import type { PaletteActionDef, PaletteActionId } from "../../model/palette/actions.tsx";
 import { requestJumpToMessage } from "../../model/jump-target.tsx";
 import { filterChats, filterChatsByKind } from "../../model/palette/filter-chats.tsx";
-import { onPaletteOpenRequested } from "../../model/palette/palette-bus.tsx";
+import { onPaletteOpenRequested, requestPaletteOpen } from "../../model/palette/palette-bus.tsx";
 import { PaletteResultRow } from "./PaletteResultRow.tsx";
 import type { PaletteResult } from "./PaletteResultRow.tsx";
 import { visibleTabs } from "../../model/palette/tabs.tsx";
@@ -37,9 +38,10 @@ export function PaletteSlot() {
   const [query, setQuery] = useState("");
   const [activeTab, setActiveTab] = useState<PaletteTabId>("all");
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [messageHits, setMessageHits] = useState<readonly MessageSearchHit[]>([]);
+  const [scope, setScope] = useState<string>();
+  const [debounced, setDebounced] = useState("");
   const chats = useChats();
-  const { setActiveChatId } = useActiveChat();
+  const { activeChatId, setActiveChatId } = useActiveChat();
   const { client } = useStoreContext();
   const bridge = useBridge();
   const dialogs = useDialogs();
@@ -48,13 +50,22 @@ export function PaletteSlot() {
   const panelRef = useRef<HTMLDivElement>(null);
   useFocusTrap(panelRef, open);
 
-  useShortcut("palette.open", "mod+k", () => setOpen(true));
+  useShortcut("palette.open", "mod+k", () => requestPaletteOpen());
+  useShortcut("palette.find", "mod+f", () =>
+    requestPaletteOpen(
+      "",
+      chats.find((chat) => chat.id === activeChatId)?.kind === "bot"
+        ? undefined
+        : (activeChatId ?? undefined),
+    ),
+  );
 
   useEffect(
     () =>
-      onPaletteOpenRequested(({ initialQuery }) => {
+      onPaletteOpenRequested(({ initialQuery, chatId }) => {
         setQuery(initialQuery);
-        if (!initialQuery.trim()) setMessageHits([]);
+        setScope(chatId);
+        setActiveTab(chatId ? "messages" : "all");
         setSelectedIndex(0);
         setOpen(true);
       }),
@@ -64,31 +75,30 @@ export function PaletteSlot() {
   // Debounced, stale-response-guarded `message.search` (a real host call, not derivable from the
   // already-loaded chat list) -- re-runs only while the palette is open and the query is non-empty.
   useEffect(() => {
-    const needle = query.trim();
-    if (!open || needle.length === 0) return;
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void client.call("message.search", { query: needle }).then((hits) => {
-        if (!cancelled) setMessageHits(hits);
-      });
-    }, MESSAGE_SEARCH_DEBOUNCE_MS);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [open, query, client]);
+    const timer = setTimeout(() => setDebounced(query.trim()), MESSAGE_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const needle = query.trim();
+  const searching = open && !!needle && (activeTab === "messages" || activeTab === "all");
+  const search = useQuery({
+    queryKey: ["engine", "message-search", scope ?? null, needle],
+    queryFn: () => client.call("message.search", { query: needle, chatId: scope }),
+    enabled: searching && needle === debounced,
+    staleTime: 0,
+    retry: false,
+  });
 
   const chatMatches = useMemo(() => filterChats(chats, query), [chats, query]);
   const sortedMessageHits = useMemo(
-    () => [...messageHits].sort((a, b) => b.timestampMs - a.timestampMs),
-    [messageHits],
+    () => [...(search.data ?? [])].sort((a, b) => b.timestampMs - a.timestampMs),
+    [search.data],
   );
 
   const tabs = useMemo(() => {
     const bots = chats.filter((chat) => chat.kind === "bot").length;
     const groups = chats.filter((chat) => chat.kind === "room").length;
-    return visibleTabs({ bots, groups });
-  }, [chats]);
+    return scope ? ["messages" as const] : visibleTabs({ bots, groups });
+  }, [chats, scope]);
 
   if (!tabs.includes(activeTab)) setActiveTab("all");
 
@@ -123,7 +133,11 @@ export function PaletteSlot() {
         return matchingActions.map(actionResult);
       case "all":
       default:
-        return [...chatMatches.map(chatResult), ...sortedMessageHits.map(hitResult)];
+        return [
+          ...chatMatches.map(chatResult),
+          ...sortedMessageHits.map(hitResult),
+          ...matchingActions.map(actionResult),
+        ];
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- chatResult/hitResult/actionResult close over chats/actionLabels, already deps below
   }, [activeTab, chatMatches, sortedMessageHits, chats, query, matchingActions, actionLabels]);
@@ -139,7 +153,7 @@ export function PaletteSlot() {
     setQuery("");
     setActiveTab("all");
     setSelectedIndex(0);
-    setMessageHits([]);
+    setScope(undefined);
   }
 
   function runAction(id: PaletteActionId) {
@@ -167,6 +181,9 @@ export function PaletteSlot() {
   // DOM focus. Escape lives here too (same reasoning), consolidating every palette shortcut into one
   // handler that works regardless of which inner element currently has focus.
   function onPaletteKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.target instanceof HTMLButtonElement && (event.key === "Enter" || event.key === " "))
+      return;
     if (event.key === "Escape") {
       close();
       return;
@@ -206,19 +223,31 @@ export function PaletteSlot() {
       <div
         ref={panelRef}
         role="dialog"
+        aria-modal="true"
         aria-label={t("palette.ariaLabel")}
         className={styles["hb-palette"]}
       >
         <div className={styles["hb-palette-input-row"]}>
           <Search size={18} />
           <input
-            autoFocus
             className={styles["hb-palette-input"]}
-            placeholder={t("palette.placeholder")}
+            role="combobox"
+            aria-expanded
+            aria-controls="palette-results"
+            aria-activedescendant={
+              results[clampedIndex] ? "palette-option-" + clampedIndex : undefined
+            }
+            aria-label={t("palette.placeholder")}
+            placeholder={
+              scope
+                ? t("palette.inChat", {
+                    name: chats.find((chat) => chat.id === scope)?.name ?? scope,
+                  })
+                : t("palette.placeholder")
+            }
             value={query}
             onChange={(event) => {
               setQuery(event.target.value);
-              if (!event.target.value.trim()) setMessageHits([]);
               setSelectedIndex(0);
             }}
           />
@@ -246,19 +275,31 @@ export function PaletteSlot() {
           ))}
         </div>
 
+        {searching && search.isError && (
+          <div role="alert">
+            {search.error.message}{" "}
+            <button type="button" onClick={() => void search.refetch()}>
+              {t("common.retry")}
+            </button>
+          </div>
+        )}
+        {searching && search.isPending && <div role="status">{t("palette.searching")}</div>}
         <div
+          id="palette-results"
           className={styles["hb-palette-results"]}
           role="listbox"
           aria-label={t("palette.ariaLabel")}
         >
           {results.length === 0 ? (
             <div className={styles["hb-palette-empty"]}>
-              {t(query.trim().length === 0 ? "palette.empty" : "palette.noResults")}
+              {!(searching && (search.isPending || search.isError)) &&
+                t(query.trim().length === 0 ? "palette.empty" : "palette.noResults")}
             </div>
           ) : (
             results.map((result, index) => (
               <PaletteResultRow
                 key={resultKey(result)}
+                index={index}
                 result={result}
                 query={query}
                 selected={index === clampedIndex}

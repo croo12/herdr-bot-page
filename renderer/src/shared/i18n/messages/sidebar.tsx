@@ -2,6 +2,16 @@
  * `src/i18n/*` or another feature's file -- and keep the `ko` object's keys matching `en`'s (the
  * `satisfies` below is what enforces that at compile time). */
 export const en = {
+  "sidebar.back": "Previous conversation",
+  "sidebar.forward": "Next conversation in history",
+  "sidebar.inbox.saved": "Saved messages",
+  "sidebar.inbox": "Workspace inbox",
+  "sidebar.filter": "Show",
+  "sidebar.inbox.requests": "Awaiting a response",
+  "sidebar.inbox.working": "Working bots",
+  "sidebar.inbox.drafts": "Unsent drafts",
+  "sidebar.inbox.unread": "Unread conversations",
+  "sidebar.inbox.empty": "Nothing here right now",
   "sidebar.search": "Search",
   "sidebar.newChat": "New chat",
   "sidebar.settings": "Settings",
@@ -24,6 +34,16 @@ export const en = {
 } as const;
 
 export const ko = {
+  "sidebar.back": "이전 대화",
+  "sidebar.forward": "다음 대화",
+  "sidebar.inbox.saved": "저장한 메시지",
+  "sidebar.inbox": "작업함",
+  "sidebar.filter": "표시할 항목",
+  "sidebar.inbox.requests": "승인·답변 대기",
+  "sidebar.inbox.working": "작업 중인 봇",
+  "sidebar.inbox.drafts": "작성 중인 대화",
+  "sidebar.inbox.unread": "읽지 않은 대화",
+  "sidebar.inbox.empty": "현재 해당 항목이 없습니다",
   "sidebar.search": "검색",
   "sidebar.newChat": "새 채팅",
   "sidebar.settings": "설정",

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useBridge } from "#shared/api/desktop/BridgeContext.tsx";
 import { useStoreContext } from "../../model/store/StoreProvider.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
@@ -44,7 +44,7 @@ export function DirectoryField({
   const [focused, setFocused] = useState(false);
   // Escape hides the suggestions until the next keystroke, without closing the dialog around the field.
   const [dismissed, setDismissed] = useState(false);
-  const requestSeq = useRef(0);
+  const [lookupError, setLookupError] = useState("");
   const showSuggestions = focused && !dismissed && !disabled && suggestions.length > 0;
 
   useEscapeOwnership(showSuggestions, () => setDismissed(true));
@@ -54,21 +54,39 @@ export function DirectoryField({
       onCheckChange?.(null);
       return;
     }
-    const seq = ++requestSeq.current;
+    let active = true;
+    onCheckChange?.(null);
     const timer = setTimeout(() => {
-      void client.call("directory.list", { path: value }).then((listing) => {
-        if (requestSeq.current !== seq) return; // a newer keystroke superseded this request
-        onCheckChange?.({ exists: listing.exists, isHome: listing.isHome });
-        setSuggestions(listing.entries);
-      });
+      void client
+        .call("directory.list", { path: value })
+        .then((listing) => {
+          if (!active) return;
+          setLookupError("");
+          onCheckChange?.({ exists: listing.exists, isHome: listing.isHome });
+          setSuggestions(listing.entries);
+        })
+        .catch((reason: unknown) => {
+          if (active) {
+            setSuggestions([]);
+            setLookupError(String(reason));
+            onCheckChange?.(null);
+          }
+        });
     }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onCheckChange is expected to be stable per render cycle
   }, [value, disabled, client]);
 
   async function choose() {
-    const picked = await bridge.pickDirectory(value.length > 0 ? value : undefined);
-    if (picked != null) onChange(picked);
+    try {
+      const picked = await bridge.pickDirectory(value.length > 0 ? value : undefined);
+      if (picked != null) onChange(picked);
+    } catch (error) {
+      setLookupError(String(error));
+    }
   }
 
   // The label and the error line sit outside the input row, so the Choose button always lines up with the input itself.
@@ -87,6 +105,9 @@ export function DirectoryField({
             invalid={invalidMessage != null}
             aria-describedby={invalidMessage != null ? helperId : undefined}
             onChange={(event) => {
+              setLookupError("");
+              setSuggestions([]);
+              onCheckChange?.(null);
               setDismissed(false);
               onChange(event.target.value);
             }}
@@ -115,6 +136,7 @@ export function DirectoryField({
           {t("common.choose")}
         </Button>
       </div>
+      {lookupError && <p role="alert">{lookupError}</p>}
       {invalidMessage != null && (
         <div
           id={helperId}

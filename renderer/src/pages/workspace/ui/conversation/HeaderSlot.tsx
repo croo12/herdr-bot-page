@@ -5,71 +5,50 @@ import { useStoreContext } from "../../model/store/StoreProvider.tsx";
 import { resolvePersonaColor } from "#shared/ui/avatar-colors.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import { useInfoPanel } from "#shared/ui/PanelHost.tsx";
-import { Avatar, IconButton } from "#shared/ui/index.tsx";
+import { Avatar, IconButton, useToast } from "#shared/ui/index.tsx";
 import { useDialogs } from "../dialogs/useDialogs.tsx";
-import { dmHeaderPhrase, workingOnlyPresence } from "../../model/conversation/header-status.tsx";
+import { ConversationTools } from "./ConversationTools.tsx";
 import { PresenceStrip } from "./PresenceStrip.tsx";
 import styles from "./ConversationSlot.module.css";
 
-export interface HeaderSlotProps {
-  readonly chatId: string;
-}
-
-/**
- * Chat header + (room-only) presence strip. Resolved here (see header-status.tsx's module doc): neither a
- * bot DM nor a room header subtitle ever shows "needs approval" -- only "working".
- */
-export function HeaderSlot({ chatId }: HeaderSlotProps) {
+export function HeaderSlot({ chatId }: { chatId: string }) {
   const chat = useChat(chatId);
   const members = useChatMembers(chat);
   const status = useStatus(chat);
   const { client } = useStoreContext();
   const { t } = useT();
-  const infoPanel = useInfoPanel();
+  const toast = useToast();
+  const info = useInfoPanel();
   const dialogs = useDialogs();
-
-  if (chat == null) return null;
-
-  const subtitle =
-    chat.kind === "bot"
-      ? dmHeaderPhrase(status.phrase) === "working"
-        ? t("conversation.status.selfWorking")
-        : null
-      : (() => {
-          const working = workingOnlyPresence(status.presence);
-          return working.length > 0
-            ? working
-                .map((member) => t("conversation.status.working", { name: member.name }))
-                .join(" · ")
-            : null;
-        })();
-
-  function openInfoPanel() {
-    if (infoPanel.isOpen) {
-      infoPanel.close();
-      return;
-    }
-    if (chat!.kind === "bot") dialogs.openBotInfo(chat!.id);
-    else if (chat!.kind === "direct") {
-      if (!chat!.archived && members[0]) dialogs.openBotInfo(members[0].id);
-    } else dialogs.openRoomInfo(chat!.id);
-  }
-
+  if (!chat) return null;
+  const peer = chat.kind === "direct" && !chat.archived ? members[0] : undefined;
+  const subtitle = chat.archived
+    ? t("conversation.archived")
+    : status.presence
+        .map(
+          (member) =>
+            member.phrase && t(`conversation.status.${member.phrase}`, { name: member.name }),
+        )
+        .filter(Boolean)
+        .join(" · ");
   return (
     <>
       <div className={styles["hb-conversation-header-row"]}>
-        <div
+        <button
+          type="button"
           className={styles["hb-conversation-header"]}
-          role="button"
-          tabIndex={0}
-          aria-label={t("conversation.viewSettings")}
-          onClick={openInfoPanel}
-          onKeyDown={(event) => event.key === "Enter" && openInfoPanel()}
+          disabled={chat.kind === "direct" && !peer}
+          aria-label={t("conversation.viewSettings") + " · " + chat.name}
+          onClick={() => {
+            if (info.isOpen) info.close();
+            else if (peer) dialogs.openBotInfo(peer.id);
+            else dialogs.openRoomInfo(chat.id);
+          }}
         >
-          {chat.kind === "bot" ? (
+          {chat.kind === "direct" ? (
             <Avatar
               kind="bot"
-              color={resolvePersonaColor(chat.avatarColor)}
+              color={resolvePersonaColor(peer?.avatarColor)}
               name={chat.name}
               size="sm"
             />
@@ -84,21 +63,24 @@ export function HeaderSlot({ chatId }: HeaderSlotProps) {
             />
           )}
           <span className={styles["hb-conversation-title"]}>{chat.name}</span>
-          {subtitle != null && (
-            <span className={styles["hb-conversation-subtitle"]}>{subtitle}</span>
-          )}
-        </div>
-        {chat.kind === "bot" && (
-          <div className={styles["hb-conversation-header-actions"]}>
+          {subtitle && <span className={styles["hb-conversation-subtitle"]}>{subtitle}</span>}
+        </button>
+        <div className={styles["hb-conversation-header-actions"]}>
+          <ConversationTools key={chat.id} chat={chat} />
+          {peer && (
             <IconButton
               size="sm"
               aria-label={t("conversation.openInHerdr")}
-              onClick={() => void client.call("bot.focus", { botId: chat.id })}
+              onClick={() =>
+                void client
+                  .call("bot.focus", { botId: peer.id })
+                  .catch((error) => toast.show(String(error)))
+              }
             >
               <ExternalLink size={16} />
             </IconButton>
-          </div>
-        )}
+          )}
+        </div>
       </div>
       {chat.kind === "room" && <PresenceStrip members={members} presence={status.presence} />}
     </>

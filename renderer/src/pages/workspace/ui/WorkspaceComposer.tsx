@@ -11,6 +11,7 @@ export function WorkspaceComposer({ chatId }: { readonly chatId: string }) {
   if (chat?.archived) return null;
   return (
     <MessageComposer
+      key={chatId}
       chatId={chatId}
       chat={chat}
       members={members}

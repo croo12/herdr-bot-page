@@ -33,7 +33,7 @@ export function useStatus(chat: ChatSummary | null): ChatStatus {
       dot: chat == null ? null : statusDotTone(chat),
       phrase: chat == null ? null : statusPhraseKind(chat),
       sidebarWaitingReason: chat == null ? null : sidebarWaitingReason(chat),
-      presence: chat == null || chat.kind !== "room" ? [] : presenceMembers(members),
+      presence: !chat || chat.kind === "bot" || chat.archived ? [] : presenceMembers(members),
     }),
     [chat, members],
   );

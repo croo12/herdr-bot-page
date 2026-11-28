@@ -15,6 +15,15 @@ export function ShortcutsProvider({ children }: { readonly children: ReactNode }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        document.querySelector(
+          '[role="dialog"][aria-modal="true"],[data-base-ui-portal] [role="dialog"]',
+        )
+      )
+        return;
       const handled = registry.dispatch(
         {
           key: event.key,
@@ -36,6 +45,10 @@ export function ShortcutsProvider({ children }: { readonly children: ReactNode }
 
 /** Registers a shortcut for the lifetime of the calling component. `combo` uses `"mod"` for the
  * platform primary modifier -- see shared/lib/shortcuts/shortcuts.tsx. */
+export function useRegisteredShortcuts() {
+  return useContext(ShortcutsContext)?.list() ?? [];
+}
+
 export function useShortcut(
   id: string,
   combo: string,

@@ -121,10 +121,10 @@
   white-space: nowrap;
 }
 
-/* The match stays marked up for screen readers but reads as plain text, like the rest of the row. */
 .hb-palette-row-highlight {
-  background: none;
-  color: inherit;
+  background: var(--hb-overlay-neutral-selected);
+  text-decoration:underline;
+  font-weight:700;
 }
 
 .hb-palette-row > :global(kbd) {

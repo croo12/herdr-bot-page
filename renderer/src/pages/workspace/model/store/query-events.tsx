@@ -61,6 +61,10 @@ export function subscribeToEngineQueries(cache: QueryClient, client: AppApiClien
 
   const cleanups = [
     unsubscribeCache,
+    client.subscribe(
+      ["chat.changed", "chat.listChanged"],
+      () => void cache.invalidateQueries({ queryKey: [...engineKey, "pending-prompts"] }),
+    ),
     client.subscribe("chat.listChanged", ({ payload }) =>
       update<ChatSummary[]>(chatsKey, () => [...payload]),
     ),
@@ -74,6 +78,9 @@ export function subscribeToEngineQueries(cache: QueryClient, client: AppApiClien
     ),
     client.subscribe(["transcript.entryAppended", "transcript.entryUpdated"], ({ payload }) => {
       const { entry, chatId } = payload;
+      if (entry.kind === "prompt")
+        void cache.invalidateQueries({ queryKey: [...engineKey, "pending-prompts"] });
+      if (entry.task) void cache.invalidateQueries({ queryKey: [...engineKey, "tasks", chatId] });
       for (const query of cache.getQueryCache().findAll({ queryKey: chatThreadsKey(chatId) })) {
         const root = query.queryKey.at(-1);
         update<{ entries: readonly TranscriptEntry[] }>(query.queryKey, (data) => {

@@ -1,5 +1,7 @@
 /** Command palette's catalog fragment. */
 export const en = {
+  "palette.inChat": "Search {name}",
+  "palette.searching": "Searching messages…",
   "palette.tab.all": "All",
   "palette.tab.messages": "Messages",
   "palette.tab.bots": "Bots",
@@ -19,6 +21,8 @@ export const en = {
 } as const;
 
 export const ko = {
+  "palette.inChat": "{name}에서 검색",
+  "palette.searching": "메시지 검색 중…",
   "palette.tab.all": "전체",
   "palette.tab.messages": "메시지",
   "palette.tab.bots": "봇",

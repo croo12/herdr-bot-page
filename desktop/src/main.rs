@@ -25,6 +25,7 @@ fn main() {
             controller::open_external,
             attachments::controller::stage,
             attachments::controller::attachment,
+            controller::save_text_file,
             controller::pick
         ])
         .run(tauri::generate_context!());

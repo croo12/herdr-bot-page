@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 pub(crate) struct Transcript<'db> {
-    db: &'db Connection,
+    pub(super) db: &'db Connection,
 }
 impl<'db> Transcript<'db> {
     pub(crate) fn new(db: &'db Connection) -> Self {
@@ -102,14 +102,15 @@ impl<'db> Transcript<'db> {
     // Stream newest first so the caller can stop after the requested number of matches.
     pub(crate) fn visit_chat_messages(
         &self,
+        chat_id: Option<&str>,
         mut visit: impl FnMut(ChatSnapshot, EntrySnapshot) -> Result<bool>,
     ) -> Result<()> {
         let mut statement = self.db.prepare(
             "SELECT c.data,e.data FROM entries e JOIN user_channels c ON c.id=e.chat
-             WHERE json_extract(e.data,'$.kind') IN ('message','send-message')
+             WHERE (?1 IS NULL OR e.chat=?1) AND json_extract(e.data,'$.kind') IN ('message','send-message')
              ORDER BY json_extract(e.data,'$.timestampMs') DESC",
         )?;
-        let mut rows = statement.query([])?;
+        let mut rows = statement.query([chat_id])?;
         while let Some(row) = rows.next()? {
             if !visit(ChatSnapshot(row.get(0)?), EntrySnapshot(row.get(1)?))? {
                 break;

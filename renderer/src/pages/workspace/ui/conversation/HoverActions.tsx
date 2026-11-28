@@ -2,11 +2,45 @@ import { useState } from "react";
 import { MessageSquarePlus, MoreHorizontal, Reply, SmilePlus } from "lucide-react";
 import { useStoreContext } from "../../model/store/StoreProvider.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
-import { IconButton, Menu, MenuItem } from "#shared/ui/index.tsx";
+import { IconButton, Menu, MenuItem, useToast } from "#shared/ui/index.tsx";
 import { setReplyTarget } from "#features/compose-message";
+import { useBookmarks } from "../../model/useBookmarks.tsx";
 import { ThreadDialog } from "./ThreadDialog.tsx";
 import { ReactionPicker } from "./ReactionPicker.tsx";
 import styles from "./HoverActions.module.css";
+
+function BookmarkItem({
+  chatId,
+  entryId,
+  close,
+}: {
+  chatId: string;
+  entryId: string;
+  close(): void;
+}) {
+  const { list, change } = useBookmarks();
+  const { t } = useT();
+  const toast = useToast();
+  const saved = list.data?.some((item) => item.chatId === chatId && item.entryId === entryId);
+  return (
+    <MenuItem
+      disabled={list.isPending || change.isPending}
+      onSelect={() => {
+        if (list.error) {
+          toast.show(list.error.message);
+          void list.refetch();
+          return;
+        }
+        change.mutate(
+          { chatId, entryId, saved: !saved },
+          { onSuccess: close, onError: (error) => toast.show(error.message) },
+        );
+      }}
+    >
+      {t(saved ? "conversation.unsave" : "conversation.save")}
+    </MenuItem>
+  );
+}
 
 export interface HoverActionsProps {
   readonly chatId: string;
@@ -40,6 +74,7 @@ export function HoverActions({
   threadRootId,
   onTrack,
 }: HoverActionsProps) {
+  const toast = useToast();
   const { client } = useStoreContext();
   const { t } = useT();
   const [threadOpen, setThreadOpen] = useState(false);
@@ -55,8 +90,9 @@ export function HoverActions({
   async function copyText() {
     try {
       await navigator.clipboard.writeText(previewText);
-    } catch {
-      // Best-effort convenience action -- see MarkdownView's code-block copy for the same tolerance.
+      toast.show(t("conversation.copied"));
+    } catch (error) {
+      toast.show(String(error));
     }
   }
 
@@ -100,7 +136,11 @@ export function HoverActions({
           open
           anchor={{ kind: "element", element: openPopover.anchor, placement: "bottom-end" }}
           onClose={() => setOpenPopover(null)}
-          onPick={(emoji) => void client.call("message.react", { chatId, entryId, emoji })}
+          onPick={(emoji) =>
+            void client
+              .call("message.react", { chatId, entryId, emoji })
+              .catch((error) => toast.show(String(error)))
+          }
         />
       )}
       {openPopover?.kind === "more" && (
@@ -110,6 +150,7 @@ export function HoverActions({
           anchor={{ kind: "element", element: openPopover.anchor, placement: "bottom-end" }}
           aria-label={t("conversation.moreActions")}
         >
+          <BookmarkItem chatId={chatId} entryId={entryId} close={() => setOpenPopover(null)} />
           {onTrack && (
             <MenuItem
               onSelect={() => {

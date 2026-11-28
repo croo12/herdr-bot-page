@@ -17,6 +17,8 @@ import { resyncEngineQueries, subscribeToEngineQueries } from "./query-events.ts
 
 interface WorkspaceUiState {
   readonly activeChatId: string | null;
+  readonly previousChats: readonly string[];
+  readonly nextChats: readonly string[];
   readonly pinnedChatIds: readonly string[];
 }
 
@@ -41,7 +43,12 @@ export function StoreProvider({ children }: { readonly children: ReactNode }) {
     const client = createRendererClient(bridge.api, {
       onResyncNeeded: () => resyncEngineQueries(cache),
     });
-    const store = createStore<WorkspaceUiState>({ activeChatId: null, pinnedChatIds: [] });
+    const store = createStore<WorkspaceUiState>({
+      activeChatId: null,
+      previousChats: [],
+      nextChats: [],
+      pinnedChatIds: [],
+    });
     return { cache, value: { client, drafts: createDraftStore(), store } };
   }, [bridge]);
   const { client, store } = value;

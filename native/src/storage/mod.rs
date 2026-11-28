@@ -1,3 +1,4 @@
+mod bookmarks;
 mod bots;
 mod channel_members;
 mod chat_snapshot;
@@ -111,6 +112,7 @@ impl Database {
     CREATE TABLE IF NOT EXISTS bots(id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS bot_requests(key TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS entries(chat TEXT REFERENCES chats(id) ON DELETE CASCADE, seq INTEGER, data TEXT NOT NULL, PRIMARY KEY(chat,seq));
+    CREATE TABLE IF NOT EXISTS bookmarks(chat TEXT NOT NULL,seq INTEGER NOT NULL,PRIMARY KEY(chat,seq),FOREIGN KEY(chat,seq) REFERENCES entries(chat,seq) ON DELETE CASCADE);
     CREATE INDEX IF NOT EXISTS entry_replies ON entries(chat,json_extract(data,'$.replyTo'));
     CREATE UNIQUE INDEX IF NOT EXISTS direct_pair ON chats(json_extract(data,'$.directPair')) WHERE json_extract(data,'$.directPair') IS NOT NULL;
     CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,data TEXT NOT NULL);

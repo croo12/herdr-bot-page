@@ -28,6 +28,7 @@ import { MarkerBadges } from "./MarkerBadges.tsx";
 import type { MentionCandidate } from "../../model/conversation/mentions.tsx";
 import { Reactions } from "./Reactions.tsx";
 import { MessageTaskPanel } from "./MessageTaskPanel.tsx";
+import { requestJumpToMessage } from "../../model/jump-target.tsx";
 import { ReplyQuote } from "./ReplyQuote.tsx";
 import styles from "./MessageBubble.module.css";
 
@@ -96,8 +97,18 @@ export function MessageBubble({
           className="max-w-full"
         >
           <BubbleContent>
-            {quotedEntry != null && (
-              <ReplyQuote quotedEntry={quotedEntry} missingLabel="" mine={mine} />
+            {replyToId != null && (
+              <button
+                type="button"
+                title={t("conversation.original")}
+                onClick={() => requestJumpToMessage(chat.id, replyToId)}
+              >
+                <ReplyQuote
+                  quotedEntry={quotedEntry}
+                  missingLabel={t("conversation.original")}
+                  mine={mine}
+                />
+              </button>
             )}
             {entry.permissionDecision && (
               <strong>{t(`conversation.decision.${entry.permissionDecision}`)}</strong>

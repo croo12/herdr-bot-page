@@ -38,7 +38,8 @@ export function SidebarRow({
   onTogglePin,
 }: SidebarRowProps) {
   const members = useChatMembers(chat);
-  const status = useStatus(chat);
+  const peer = chat.kind === "direct" && !chat.archived ? members[0] : undefined;
+  const status = useStatus(peer ?? chat);
   const waiting = sidebarWaitingReason(chat);
   const { t } = useT();
   const { client } = useStoreContext();
@@ -87,12 +88,13 @@ export function SidebarRow({
         onClick={renaming ? undefined : onSelect}
         onKeyDown={onRowKeyDown}
         onContextMenu={contextMenu.openAt}
+        aria-label={rail ? chat.name : undefined}
         title={rail ? chat.name : undefined}
       >
-        {chat.kind === "bot" ? (
+        {chat.kind !== "room" ? (
           <Avatar
             kind="bot"
-            color={resolvePersonaColor(chat.avatarColor)}
+            color={resolvePersonaColor(peer?.avatarColor ?? chat.avatarColor)}
             name={chat.name}
             statusDot={status.dot}
           />

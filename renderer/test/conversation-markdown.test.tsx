@@ -4,9 +4,14 @@ import {
   expandMentions,
   expandMentionsInBlocks,
   isSafeLinkHref,
-  parseInline,
   parseMarkdown,
 } from "../src/pages/workspace/model/conversation/markdown.tsx";
+
+function parseInline(source: string) {
+  const block = parseMarkdown(source)[0];
+  assert.ok(block?.type === "paragraph");
+  return block.children;
+}
 
 test("parseInline: plain text", () => {
   assert.deepEqual(parseInline("hello"), [{ type: "text", value: "hello" }]);
@@ -139,8 +144,10 @@ test("expandMentionsInBlocks walks paragraphs, lists, and blockquotes", () => {
   const expanded = expandMentionsInBlocks(blocks, members);
   const paragraph = expanded[0] as unknown as { children: { type: string }[] };
   assert.equal(paragraph.children[0]!.type, "mention");
-  const list = expanded[1] as unknown as { items: { type: string }[][] };
-  assert.equal(list.items[0]![0]!.type, "mention");
+  const list = expanded[1] as unknown as {
+    items: { blocks: { children: { type: string }[] }[] }[];
+  };
+  assert.equal(list.items[0]!.blocks[0]!.children[0]!.type, "mention");
   const quote = expanded[2] as unknown as { children: { children: { type: string }[] }[] };
   assert.equal(
     (quote.children[0] as unknown as { children: { type: string }[] }).children[0]!.type,

@@ -13,6 +13,7 @@ import type { AppApiClient, ChatSummary } from "#shared/api/index.tsx";
 import type { DraftStore } from "../model/drafts.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import { IconButton, Spinner, useToast } from "#shared/ui/index.tsx";
+import { SavedPrompts } from "./SavedPrompts.tsx";
 import { AttachmentChips } from "./AttachmentChips.tsx";
 import {
   attachmentErrorMessageKey,
@@ -53,6 +54,10 @@ export function MessageComposer({
   const toast = useToast();
   const replyHandle = useReplyTarget(chatId);
 
+  const pendingSend = useRef(false);
+  const lastAttempt = useRef<{ key: string; nonce: string } | null>(null);
+  const stagingCount = useRef(0);
+  const [staging, setStaging] = useState(false);
   const [sending, setSending] = useState(false);
   const [hasContent, setHasContent] = useState(false);
   const [attachments, setAttachmentsState] = useState<readonly StagedAttachmentDraft[]>([]);
@@ -81,27 +86,38 @@ export function MessageComposer({
   }
 
   async function stageFiles(files: FileList | readonly File[] | null | undefined): Promise<void> {
-    if (files == null) return;
-    for (const file of Array.from(files)) {
-      const rejection = validateAttachmentCandidate({ size: file.size });
-      if (rejection != null) {
-        toast.show(t(attachmentErrorMessageKey(rejection)));
-        continue;
-      }
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const result = await bridge.attachments.stage(file.name, bytes);
-        if (!result.ok) {
-          toast.show(t(attachmentErrorMessageKey(result.reason)));
+    if (files == null || pendingSend.current) return;
+    stagingCount.current += 1;
+    setStaging(true);
+    try {
+      for (const file of Array.from(files)) {
+        const rejection = validateAttachmentCandidate({ size: file.size });
+        if (rejection != null) {
+          toast.show(t(attachmentErrorMessageKey(rejection)));
           continue;
         }
-        setAttachments([
-          ...attachmentsRef.current,
-          { path: result.path, filename: file.name, size: file.size },
-        ]);
-      } catch {
-        toast.show(t(attachmentErrorMessageKey("failed")));
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const result = await bridge.attachments.stage(file.name, bytes);
+          if (!result.ok) {
+            toast.show(t(attachmentErrorMessageKey(result.reason)));
+            continue;
+          }
+          const staged = { path: result.path, filename: file.name, size: file.size };
+          if (editor.isDestroyed) {
+            const saved = decodeDraft(drafts.get(chatId));
+            drafts.set(
+              chatId,
+              encodeDraft({ ...saved, attachments: [...saved.attachments, staged] }),
+            );
+          } else setAttachments([...attachmentsRef.current, staged]);
+        } catch {
+          toast.show(t(attachmentErrorMessageKey("failed")));
+        }
       }
+    } finally {
+      stagingCount.current -= 1;
+      setStaging(stagingCount.current > 0);
     }
   }
 
@@ -116,11 +132,13 @@ export function MessageComposer({
   }
 
   async function send(): Promise<void> {
-    if (sending) return;
+    if (pendingSend.current || stagingCount.current > 0) return;
     const activeChatId = chatIdRef.current;
     const doc = editor.getJSON() as unknown as DocNode;
     if (isDocEmpty(doc) && attachmentsRef.current.length === 0) return;
 
+    const submitted = drafts.get(activeChatId);
+    pendingSend.current = true;
     setSending(true);
     try {
       const resolveMentionName: MentionNameResolver = (id) =>
@@ -140,23 +158,34 @@ export function MessageComposer({
       }
 
       const replyTo = replyHandle.target?.entryId;
+      const key = JSON.stringify([activeChatId, payload, replyTo, attachmentPaths]);
+      if (lastAttempt.current?.key !== key)
+        lastAttempt.current = { key, nonce: crypto.randomUUID() };
       await client.call("message.send", {
         chatId: activeChatId,
         text: payload.text,
         ...(payload.richText == null ? {} : { richText: payload.richText }),
         ...(replyTo == null ? {} : { replyTo }),
         ...(attachmentPaths == null ? {} : { attachmentPaths }),
-        clientNonce: crypto.randomUUID(),
+        clientNonce: lastAttempt.current.nonce,
       });
 
-      editor.commands.clearContent(true);
-      setAttachments([]);
-      drafts.clear(activeChatId);
-      replyHandle.clear();
-      setHasContent(false);
-    } catch {
-      toast.show(t("composer.send.error"));
+      lastAttempt.current = null;
+      if (drafts.get(activeChatId) === submitted) {
+        if (!editor.isDestroyed) {
+          editor.commands.clearContent(true);
+          setAttachments([]);
+          setHasContent(false);
+        }
+        drafts.clear(activeChatId);
+        replyHandle.clear();
+      }
+    } catch (error) {
+      toast.show(
+        t("composer.send.error") + " " + (error instanceof Error ? error.message : String(error)),
+      );
     } finally {
+      pendingSend.current = false;
       setSending(false);
     }
   }
@@ -256,7 +285,7 @@ export function MessageComposer({
 
   if (chat == null) return null;
 
-  const canSend = (hasContent || attachments.length > 0) && !sending;
+  const canSend = (hasContent || attachments.length > 0) && !sending && !staging;
 
   return (
     <div className={styles["hb-composer-wrap"]}>
@@ -308,6 +337,22 @@ export function MessageComposer({
           >
             <Plus size={20} />
           </IconButton>
+          <SavedPrompts
+            disabled={sending}
+            insert={(text) => {
+              const lines = text.split(/\r?\n/);
+              editor
+                .chain()
+                .focus()
+                .insertContent(
+                  lines.flatMap((line, index) => [
+                    ...(index ? [{ type: "hardBreak" }] : []),
+                    ...(line ? [{ type: "text", text: line }] : []),
+                  ]),
+                )
+                .run();
+            }}
+          />
           <MentionContacts.Provider value={contacts}>
             <EditorContent editor={editor} className={styles["hb-composer-editor"]} />
           </MentionContacts.Provider>

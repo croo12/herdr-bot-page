@@ -8,12 +8,40 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::json;
 
+pub(crate) struct PendingPromptLocation {
+    pub chat_id: String,
+    pub entry_id: String,
+    pub question: String,
+    pub bot_name: String,
+}
+
 pub(crate) struct Prompts<'db> {
     db: &'db Connection,
 }
 impl<'db> Prompts<'db> {
     pub(crate) fn new(db: &'db Connection) -> Self {
         Self { db }
+    }
+
+    pub(crate) fn visible_pending(&self) -> Result<Vec<PendingPromptLocation>> {
+        let mut statement=self.db.prepare(
+          "SELECT entry.chat, json_extract(entry.data,'$.id'), json_extract(entry.data,'$.prompt.question'), json_extract(bot.data,'$.name')
+           FROM entries entry JOIN user_channels channel ON channel.id=entry.chat
+           JOIN user_bot_profiles bot ON bot.id=coalesce(json_extract(entry.data,'$.promptTargetId'),json_extract(entry.data,'$.author.id'))
+           WHERE json_extract(entry.data,'$.kind')='prompt' AND json_extract(entry.data,'$.status')='pending'
+           AND json_extract(entry.data,'$.prompt.signature')=json_extract(bot.data,'$.bot.pendingPrompt.signature')
+           ORDER BY entry.rowid")?;
+        let locations = statement
+            .query_map([], |row| {
+                Ok(PendingPromptLocation {
+                    chat_id: row.get(0)?,
+                    entry_id: row.get(1)?,
+                    question: row.get(2)?,
+                    bot_name: row.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(locations)
     }
 
     pub(crate) fn pending(&self, bot: &str) -> Result<Option<(String, EntrySnapshot)>> {

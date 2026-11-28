@@ -116,6 +116,7 @@ export async function createTauriBridge(): Promise<HerdrBridge> {
       onZoomChanged: zoom.subscribe,
     },
     openExternal,
+    saveTextFile: (name, contents) => invoke("save_text_file", { name, contents }),
     pickDirectory: (defaultPath) => invoke("pick", { avatar: false, defaultPath }),
     pickAvatarFile: () => invoke("pick", { avatar: true }),
     attachments: {
@@ -148,13 +149,18 @@ export async function createTauriBridge(): Promise<HerdrBridge> {
               "https://api.github.com/repos/croo12/herdr-bot-page/releases/latest",
               { signal: AbortSignal.timeout(10000) },
             );
-            if (!response.ok && response.status !== 404)
-              throw new Error("GitHub HTTP " + response.status);
-            const tag = response.ok ? String((await response.json()).tag_name ?? "") : "";
+            if (!response.ok) throw new Error("GitHub HTTP " + response.status);
+            const tag: unknown = (await response.json()).tag_name;
+            if (typeof tag !== "string" || !/^v?\d/i.test(tag))
+              throw new Error("Invalid release tag");
             status = {
               currentVersion,
               state: isNewerVersion(currentVersion, tag)
-                ? { type: "available", version: tag, releaseUrl: releases }
+                ? {
+                    type: "available",
+                    version: tag,
+                    releaseUrl: releases + "/tag/" + encodeURIComponent(tag),
+                  }
                 : { type: "idle", lastCheck: { at, result: "up-to-date" } },
             };
           } catch (e) {
@@ -167,7 +173,7 @@ export async function createTauriBridge(): Promise<HerdrBridge> {
           return status;
         },
         install: async () => {
-          if (status.state.type === "available") await openExternal(releases);
+          if (status.state.type === "available") await openExternal(status.state.releaseUrl);
           return status;
         },
         onStatusChanged: updates.subscribe,

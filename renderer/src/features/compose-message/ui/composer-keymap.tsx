@@ -3,7 +3,7 @@
  * priority does the right thing automatically instead of this code having to track "is the mention
  * popover open" itself:
  *
- * - `@tiptap/extension-mention` registers itself at `priority: 101` (above the default 100), and
+ * - `@tiptap/extension-mention` registers itself at `priority: 100.5` (above the default 100), and
  *   ProseMirror resolves `handleKeyDown` by priority/plugin order, highest first. While the `@`-mention
  *   suggestion popover is open, its own `handleKeyDown` sees Enter/ArrowUp/ArrowDown first and either
  *   handles them (returns `true`, so this extension's binding never runs) or declines (returns `false`,
@@ -20,6 +20,7 @@
  *   the task calls for this to be *proven* safe rather than assumed, so it's asserted here rather than
  *   left implicit.
  */
+import { readChatPreference } from "#shared/lib/chat-preferences.tsx";
 import { Extension } from "@tiptap/core";
 
 export interface ComposerSendKeymapOptions {
@@ -28,6 +29,7 @@ export interface ComposerSendKeymapOptions {
 
 export const ComposerSendKeymap = Extension.create<ComposerSendKeymapOptions>({
   name: "composerSendKeymap",
+  priority: 100.5,
 
   addOptions() {
     return { onSend: () => {} };
@@ -35,7 +37,14 @@ export const ComposerSendKeymap = Extension.create<ComposerSendKeymapOptions>({
 
   addKeyboardShortcuts() {
     return {
+      "Mod-Enter": () => {
+        if (this.editor.view.composing || readChatPreference("sendKey") !== "modifier")
+          return false;
+        this.options.onSend();
+        return true;
+      },
       Enter: () => {
+        if (readChatPreference("sendKey") !== "enter") return false;
         if (this.editor.view.composing) return false;
         this.options.onSend();
         return true;

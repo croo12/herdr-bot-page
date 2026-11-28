@@ -1,8 +1,9 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, WrapText, ChevronDown, ChevronRight } from "lucide-react";
 import { useBridge } from "#shared/api/desktop/BridgeContext.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
+import { useToast } from "#shared/ui/Toast.tsx";
 import { IconButton } from "#shared/ui/index.tsx";
 import {
   expandMentionsInBlocks,
@@ -63,13 +64,49 @@ function Block({ block }: { readonly block: BlockNode }) {
     );
   }
   if (block.type === "codeBlock") return <CodeBlock lang={block.lang} code={block.code} />;
+  if (block.type === "rule") return <hr />;
+  if (block.type === "table") {
+    const [header, ...rows] = block.rows;
+    return (
+      <div className={styles.table}>
+        <table>
+          <thead>
+            <tr>
+              {header?.map((cell, index) => (
+                <th scope="col" key={index}>
+                  <Inline nodes={cell} />
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr key={index}>
+                {header?.map((_, column) => (
+                  <td key={column}>
+                    <Inline nodes={row[column] ?? []} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
   if (block.type === "list") {
     const ListTag = block.ordered ? "ol" : "ul";
     return (
-      <ListTag className={styles["hb-markdown-list"]}>
+      <ListTag
+        start={block.ordered ? block.start : undefined}
+        className={styles["hb-markdown-list"]}
+      >
         {block.items.map((item, index) => (
           <li key={index}>
-            <Inline nodes={item} />
+            {item.checked != null && <input type="checkbox" disabled checked={item.checked} />}{" "}
+            {item.blocks.map((child, pos) => (
+              <Block key={pos} block={child} />
+            ))}
           </li>
         ))}
       </ListTag>
@@ -113,8 +150,20 @@ function InlineSpan({ node }: { readonly node: InlineNode }): ReactNode {
   if (node.type === "code")
     return <code className={styles["hb-markdown-inline-code"]}>{node.value}</code>;
   if (node.type === "mention") return <MentionChip id={node.id} name={node.name} />;
-  // link
-  return <ExternalLink href={node.href} nodes={node.children} />;
+  if (node.type === "strike")
+    return (
+      <del>
+        <Inline nodes={node.children} />
+      </del>
+    );
+  if (node.type === "underline")
+    return (
+      <u>
+        <Inline nodes={node.children} />
+      </u>
+    );
+  if (node.type === "link") return <ExternalLink href={node.href} nodes={node.children} />;
+  return null;
 }
 
 function ExternalLink({
@@ -142,6 +191,9 @@ function ExternalLink({
 
 function CodeBlock({ lang, code }: { readonly lang: string | null; readonly code: string }) {
   const { t } = useT();
+  const toast = useToast();
+  const [wrapped, setWrapped] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
 
   async function copy() {
@@ -149,20 +201,40 @@ function CodeBlock({ lang, code }: { readonly lang: string | null; readonly code
       await navigator.clipboard.writeText(code);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard access can be denied (e.g. no secure context in a dev harness) -- failing silently is
-      // preferable to throwing out of a click handler for a non-critical convenience action.
+    } catch (error) {
+      toast.show(String(error));
     }
   }
 
   return (
     <div className={styles["hb-markdown-codeblock"]}>
       <div className={styles["hb-markdown-codeblock-copy"]}>
+        <IconButton
+          size="sm"
+          aria-label={t("conversation.collapseCode")}
+          aria-expanded={!collapsed}
+          onClick={() => setCollapsed(!collapsed)}
+        >
+          {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+        </IconButton>
+        <span className={styles.language}>{lang ?? t("conversation.code")}</span>
+        <IconButton
+          size="sm"
+          aria-label={t("conversation.wrapCode")}
+          aria-pressed={wrapped}
+          onClick={() => setWrapped(!wrapped)}
+        >
+          <WrapText size={14} />
+        </IconButton>
         <IconButton size="sm" aria-label={t("conversation.copyCode")} onClick={() => void copy()}>
           {copied ? <Check size={14} /> : <Copy size={14} />}
         </IconButton>
       </div>
-      <pre className={styles["hb-markdown-codeblock-pre"]}>
+      <pre
+        hidden={collapsed}
+        style={wrapped ? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } : undefined}
+        className={styles["hb-markdown-codeblock-pre"]}
+      >
         <code data-lang={lang ?? undefined}>{code}</code>
       </pre>
     </div>

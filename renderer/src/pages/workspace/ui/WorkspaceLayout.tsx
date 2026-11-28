@@ -56,7 +56,7 @@ export function WorkspaceLayout() {
           <div className={styles["hb-shell-main"]} aria-label={t("shell.main.ariaLabel")}>
             {mainOverride != null ? (
               mainOverride
-            ) : activeChatId == null ? (
+            ) : activeChat == null ? (
               <div className={styles["hb-shell-empty"]}>
                 <div className={styles["hb-shell-empty-title"]}>{t("shell.emptyState.title")}</div>
                 <div className={styles["hb-shell-empty-body"]}>{t("shell.emptyState.body")}</div>
@@ -65,10 +65,10 @@ export function WorkspaceLayout() {
               <BotInfoPanel key={activeChat.id} botId={activeChat.id} standalone />
             ) : (
               <>
-                <BotOnboardingBanner chatId={activeChatId} />
-                <HeaderSlot chatId={activeChatId} />
-                <TranscriptSlot chatId={activeChatId} />
-                <WorkspaceComposer chatId={activeChatId} />
+                <BotOnboardingBanner chatId={activeChat.id} />
+                <HeaderSlot chatId={activeChat.id} />
+                <TranscriptSlot chatId={activeChat.id} />
+                <WorkspaceComposer chatId={activeChat.id} />
               </>
             )}
           </div>

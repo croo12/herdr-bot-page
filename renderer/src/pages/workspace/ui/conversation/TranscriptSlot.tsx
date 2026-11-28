@@ -15,5 +15,5 @@ export function TranscriptSlot({ chatId }: TranscriptSlotProps) {
 
   if (chat == null) return null;
 
-  return <Transcript chatId={chatId} chat={chat} transcript={transcript} />;
+  return <Transcript key={chatId} chatId={chatId} chat={chat} transcript={transcript} />;
 }

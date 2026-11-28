@@ -16,6 +16,7 @@ function clone<T>(value: T): T {
 }
 
 export function createFakeAppApi(): AppApiTransport {
+  const bookmarks = new Map<string, { chatId: string; entryId: string; preview: string }>();
   const chats = new Map<string, ChatSummary>(DEMO_CHATS.map((chat) => [chat.id, clone(chat)]));
   const transcripts = new Map<string, TranscriptEntry[]>(
     Object.entries(DEMO_TRANSCRIPTS).map(([id, entries]) => [id, clone([...entries])]),
@@ -140,6 +141,38 @@ export function createFakeAppApi(): AppApiTransport {
       emit("chat.listChanged", [...chats.values()]);
       return dm;
     },
+    "bookmark.list": () =>
+      Array.from(bookmarks.values())
+        .filter((item) => chats.has(item.chatId))
+        .reverse(),
+    "bookmark.set": ({ chatId, entryId, saved }) => {
+      const key = JSON.stringify([chatId, entryId]);
+      const entry = transcripts.get(chatId)?.find((entry) => entry.id === entryId);
+      if (!entry) throw Error("unknown_message");
+      if (saved)
+        bookmarks.set(key, {
+          chatId,
+          entryId,
+          preview: String(
+            entry.content ?? (entry.message as { content?: string })?.content ?? "",
+          ).slice(0, 160),
+        });
+      else bookmarks.delete(key);
+      return null;
+    },
+    "prompt.pendingLocations": () =>
+      Array.from(transcripts).flatMap(([chatId, entries]) =>
+        entries.flatMap((entry) => {
+          const prompt = entry.prompt as { question: string; signature: string } | undefined;
+          const author = entry.author as { id: string; name: string } | undefined;
+          const bot = chats.get(entry.promptTargetId ?? author?.id ?? "");
+          return entry.status === "pending" &&
+            prompt &&
+            bot?.bot?.pendingPrompt?.signature === prompt.signature
+            ? [{ chatId, entryId: entry.id, question: prompt.question, botName: bot.name }]
+            : [];
+        }),
+      ),
     "task.list": ({ chatId }) => roomEntries(chatId).filter((entry) => entry.task),
     "task.run": () => {
       throw new AppApiError("bot_not_ready", "Task execution requires the desktop app.");
@@ -322,11 +355,12 @@ export function createFakeAppApi(): AppApiTransport {
       emit("transcript.entryUpdated", { chatId: params.chatId, entry: nextEntry });
       return { entry: nextEntry };
     },
-    "message.search": (params: { query?: string }) => {
+    "message.search": (params: { query?: string; chatId?: string }) => {
       const needle = (params.query ?? "").toLowerCase();
       if (needle.length === 0) return [];
       const hits: unknown[] = [];
       for (const [chatId, entries] of transcripts) {
+        if (params.chatId && chatId !== params.chatId) continue;
         const chat = chats.get(chatId);
         for (const entry of entries) {
           const record = entry as Record<string, unknown>;

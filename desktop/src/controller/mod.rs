@@ -22,10 +22,27 @@ pub(crate) async fn call(
 #[tauri::command]
 pub(crate) fn open_external(url: String) -> Result<(), String> {
     let parsed = tauri::Url::parse(&url).map_err(|error| error.to_string())?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
         return Err("Unsupported link".into());
     }
     open::that_detached(parsed.as_str()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn save_text_file(name: String, contents: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file_name = Path::new(&name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("conversation.md");
+        let Some(path) = rfd::FileDialog::new().set_file_name(file_name).save_file() else {
+            return Ok(false);
+        };
+        std::fs::write(path, contents).map_err(|error| error.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

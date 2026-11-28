@@ -25,6 +25,7 @@ const ACTION_ICONS: Record<PaletteActionDef["id"], typeof Plus> = {
 };
 
 export interface PaletteResultRowProps {
+  readonly index: number;
   readonly result: PaletteResult;
   readonly query: string;
   readonly selected: boolean;
@@ -37,6 +38,7 @@ export interface PaletteResultRowProps {
  * message hit (host snippet, highlighted around the query, + a role-aware subtitle), or a static
  * action -- each optionally tagged with its ⌘-digit quick-pick badge. */
 export function PaletteResultRow({
+  index,
   result,
   query,
   selected,
@@ -49,7 +51,12 @@ export function PaletteResultRow({
   if (result.kind === "action") {
     const Icon = ACTION_ICONS[result.action.id];
     return (
-      <PaletteRowShell selected={selected} shortcutDigit={shortcutDigit} onActivate={onActivate}>
+      <PaletteRowShell
+        index={index}
+        selected={selected}
+        shortcutDigit={shortcutDigit}
+        onActivate={onActivate}
+      >
         <span className={styles["hb-palette-row-icon"]}>
           <Icon size={18} />
         </span>
@@ -60,7 +67,12 @@ export function PaletteResultRow({
 
   if (result.kind === "chat") {
     return (
-      <PaletteRowShell selected={selected} shortcutDigit={shortcutDigit} onActivate={onActivate}>
+      <PaletteRowShell
+        index={index}
+        selected={selected}
+        shortcutDigit={shortcutDigit}
+        onActivate={onActivate}
+      >
         <ChatAvatar chat={result.chat} />
         <div className={styles["hb-palette-row-main"]}>
           <div className={styles["hb-palette-row-name"]}>{result.chat.name}</div>
@@ -84,7 +96,12 @@ export function PaletteResultRow({
         : t("palette.subtitle.fromYouToChat", { chat: subtitle.chatName, time });
 
   return (
-    <PaletteRowShell selected={selected} shortcutDigit={shortcutDigit} onActivate={onActivate}>
+    <PaletteRowShell
+      index={index}
+      selected={selected}
+      shortcutDigit={shortcutDigit}
+      onActivate={onActivate}
+    >
       {chat != null ? (
         <ChatAvatar chat={chat} />
       ) : (
@@ -118,7 +135,15 @@ function ChatAvatar({ chat }: { readonly chat: ChatSummary }) {
       />
     );
   return (
-    <Avatar kind="bot" color={resolvePersonaColor(chat.avatarColor)} name={chat.name} size="sm" />
+    <Avatar
+      kind="bot"
+      color={resolvePersonaColor(
+        (chat.kind === "direct" && !chat.archived ? members[0]?.avatarColor : null) ??
+          chat.avatarColor,
+      )}
+      name={chat.name}
+      size="sm"
+    />
   );
 }
 
@@ -129,6 +154,7 @@ function ChatSubtitle({ chat }: { readonly chat: ChatSummary }) {
 }
 
 function PaletteRowShell({
+  index,
   selected,
   shortcutDigit,
   onActivate,
@@ -137,6 +163,7 @@ function PaletteRowShell({
   readonly selected: boolean;
   readonly shortcutDigit: number | null;
   readonly onActivate: () => void;
+  readonly index: number;
   readonly children: ReactNode;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
@@ -150,6 +177,7 @@ function PaletteRowShell({
   return (
     <div
       ref={rowRef}
+      id={"palette-option-" + index}
       role="option"
       tabIndex={-1}
       onKeyDown={(event) => {

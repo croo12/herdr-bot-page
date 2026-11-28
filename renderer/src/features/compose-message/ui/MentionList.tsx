@@ -53,6 +53,7 @@ export const MentionList = forwardRef<MentionListHandle, MentionListProps>(funct
 
   useImperativeHandle(ref, () => ({
     onKeyDown({ event }) {
+      if (event.isComposing || event.keyCode === 229) return false;
       if (items.length === 0) return false;
       if (event.key === "ArrowDown") {
         setSelected((current) => (current + 1) % items.length);

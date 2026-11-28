@@ -11,6 +11,8 @@ import { useDialogs } from "../dialogs/useDialogs.tsx";
 import { requestPaletteOpen } from "../../model/palette/palette-bus.tsx";
 import { moveIndex } from "#shared/lib/keyboard/list-nav.tsx";
 import { orderChats, visibleChats } from "../../model/sidebar/order-chats.tsx";
+import { HistoryControls } from "./HistoryControls.tsx";
+import { WorkspaceInbox } from "./WorkspaceInbox.tsx";
 import { SidebarRow } from "./SidebarRow.tsx";
 import styles from "./SidebarSlot.module.css";
 
@@ -78,6 +80,7 @@ export function SidebarSlot({ mode }: SidebarSlotProps) {
       aria-label={t("shell.sidebar.ariaLabel")}
     >
       <div className={`${styles["hb-sidebar-header"]} hb-drag`}>
+        <HistoryControls rail={rail} />
         {!rail && (
           <button
             type="button"
@@ -91,6 +94,19 @@ export function SidebarSlot({ mode }: SidebarSlotProps) {
         )}
       </div>
 
+      <div className={styles.tools}>
+        <button
+          className={styles["hb-sidebar-search"]}
+          type="button"
+          aria-label={t("sidebar.search")}
+          title={t("sidebar.search")}
+          onClick={() => requestPaletteOpen()}
+        >
+          <Search size={14} />
+          {!rail && <span>{t("sidebar.search")}</span>}
+        </button>
+        <WorkspaceInbox />
+      </div>
       {query.isPending ? (
         <Spinner />
       ) : query.isError && !query.data ? (
@@ -113,17 +129,6 @@ export function SidebarSlot({ mode }: SidebarSlotProps) {
         </div>
       ) : (
         <>
-          {!rail && (
-            <button
-              type="button"
-              className={`${styles["hb-sidebar-search"]} hb-no-drag`}
-              onClick={() => requestPaletteOpen()}
-            >
-              <Search size={14} />
-              <span>{t("sidebar.search")}</span>
-            </button>
-          )}
-
           <div
             className={styles["hb-sidebar-list"]}
             role="listbox"

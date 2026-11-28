@@ -72,6 +72,7 @@ export interface HerdrBridge {
     onZoomChanged(listener: (zoom: number) => void): () => void;
   };
   openExternal(url: string): Promise<void>;
+  saveTextFile(name: string, contents: string): Promise<boolean>;
   pickDirectory(defaultPath?: string): Promise<string | null>;
   pickAvatarFile(): Promise<{ readonly dataUrl: string; readonly fileName: string } | null>;
   readonly attachments: {

@@ -1,3 +1,4 @@
+.latest {position:sticky;bottom:8px;display:block;margin:0 auto;padding:4px 12px;border-radius:20px;background:var(--hb-bg-raised);border:1px solid var(--hb-border-hairline);}
 .hb-transcript {
   min-height: 0;
   flex: 1;

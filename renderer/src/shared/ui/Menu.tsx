@@ -20,7 +20,7 @@ export function Menu({ open, onClose, anchor, children, ...rest }: MenuProps) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const root = event.currentTarget;
-    const items = [...root.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const items = [...root.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
     const currentIndex = items.indexOf(document.activeElement as HTMLElement);
     const delta = event.key === "ArrowDown" ? 1 : -1;
     const next = items[(currentIndex + delta + items.length) % items.length];
@@ -52,13 +52,21 @@ export interface MenuItemProps {
   readonly children: ReactNode;
   readonly onSelect: () => void;
   readonly danger?: boolean;
+  readonly disabled?: boolean;
   readonly icon?: ReactNode;
 }
 
-export function MenuItem({ children, onSelect, danger = false, icon }: MenuItemProps) {
+export function MenuItem({
+  children,
+  onSelect,
+  danger = false,
+  disabled = false,
+  icon,
+}: MenuItemProps) {
   return (
     <button
       type="button"
+      disabled={disabled}
       role="menuitem"
       tabIndex={-1}
       className={`${styles["hb-menu-item"]} ${danger ? styles["hb-menu-item--danger"] : ""}`}

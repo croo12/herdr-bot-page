@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useChatPreference } from "#shared/lib/chat-preferences.tsx";
 import { useChatMembers } from "../../model/useChat.tsx";
 import { useChats } from "../../model/useChats.tsx";
 import type { TranscriptHandle } from "../../model/useTranscript.tsx";
-import { Button, Spinner } from "#shared/ui/index.tsx";
+import { Button, Spinner, useToast } from "#shared/ui/index.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import type { ChatSummary, TranscriptEntry } from "#shared/api/index.tsx";
 import { DateSeparator } from "./DateSeparator.tsx";
@@ -35,6 +36,7 @@ const JUMP_HIGHLIGHT_MS = 2200;
  * through late layout growth), preserves scroll position when an older page loads, and highlights a
  * message selected from the command palette (see pages/workspace/model/jump-target.tsx). */
 export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
+  const size = useChatPreference("messageSize");
   const members = useChatMembers(chat);
   const chats = useChats();
   const { client } = useStoreContext();
@@ -44,10 +46,12 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
+  const [atBottom, setAtBottom] = useState(true);
+  const toast = useToast();
   const olderAnchorRef = useRef<number | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
 
-  useMarkRead(chatId, chat, transcript.loaded, transcript.entries);
+  useMarkRead(chatId, chat, atBottom && transcript.loaded, transcript.entries);
 
   const rows = useMemo(() => buildTranscriptRows(transcript.entries), [transcript.entries]);
   const entriesById = useMemo(() => {
@@ -99,12 +103,13 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
     });
     observer.observe(content);
     return () => observer.disconnect();
-  }, [chatId]);
+  }, [chatId, transcript.loaded]);
 
   function handleScroll() {
     const el = containerRef.current;
     if (el == null) return;
     pinnedRef.current = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
+    setAtBottom(pinnedRef.current);
     if (
       isNearTop(el.scrollTop) &&
       !transcript.loadingOlder &&
@@ -120,7 +125,17 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
   useEffect(() => {
     if (jumpTarget == null) return;
     if (!entriesById.has(jumpTarget.entryId)) {
-      if (!transcript.loadingOlder && transcript.nextBeforeSeq !== undefined)
+      if (
+        transcript.loaded &&
+        !transcript.error &&
+        !transcript.loadingOlder &&
+        transcript.nextBeforeSeq == null
+      ) {
+        clearJumpTarget();
+        toast.show(t("conversation.missing"));
+        return;
+      }
+      if (!transcript.error && !transcript.loadingOlder && transcript.nextBeforeSeq !== undefined)
         transcript.loadOlder();
       return;
     }
@@ -149,7 +164,12 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
   }
 
   return (
-    <div ref={containerRef} className={styles["hb-transcript"]} onScroll={handleScroll}>
+    <div
+      ref={containerRef}
+      data-message-size={size.value}
+      className={styles["hb-transcript"]}
+      onScroll={handleScroll}
+    >
       <div ref={contentRef} className={styles["hb-transcript-content"]}>
         {retry}
         {transcript.loadingOlder && (
@@ -204,6 +224,18 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
         })}
         <WorkingIndicator workingBots={workingBots} />
       </div>
+      {!atBottom && (
+        <button
+          type="button"
+          className={styles.latest}
+          onClick={() => {
+            const el = containerRef.current;
+            if (el) el.scrollTop = el.scrollHeight;
+          }}
+        >
+          {t("conversation.latest")} ↓
+        </button>
+      )}
     </div>
   );
 }

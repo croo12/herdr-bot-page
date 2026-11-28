@@ -95,6 +95,15 @@ export function createFakeBridge(): HerdrBridge {
     openExternal: async (url) => {
       window.open(url, "_blank", "noopener,noreferrer");
     },
+    saveTextFile: async (name, contents) => {
+      const link = document.createElement("a");
+      const url = URL.createObjectURL(new Blob([contents], { type: "text/plain;charset=utf-8" }));
+      link.href = url;
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return true;
+    },
     pickDirectory: async () => null,
     pickAvatarFile: async () => null,
 
