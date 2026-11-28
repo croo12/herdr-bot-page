@@ -90,13 +90,9 @@ impl Engine {
             return result;
         };
         let message = result.as_ref().err().map(|error| format!("{error:#}"));
-        let report = self.store.tx(|repos, events| {
-            let report = repos.inbox.release(delivery, message.as_deref())?;
-            if message.is_some() {
-                repos.sync_delivery_state(delivery, job.context.delegation.as_ref(), events)?;
-            }
-            Ok(report)
-        })?;
+        let report = self
+            .store
+            .tx(|repos, _| repos.inbox.release(delivery, message.as_deref()))?;
         if report {
             result
         } else {

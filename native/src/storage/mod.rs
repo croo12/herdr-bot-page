@@ -96,8 +96,6 @@ impl Database {
     CREATE TABLE IF NOT EXISTS bot_requests(key TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS entries(chat TEXT REFERENCES chats(id) ON DELETE CASCADE, seq INTEGER, data TEXT NOT NULL, PRIMARY KEY(chat,seq));
     CREATE INDEX IF NOT EXISTS entry_replies ON entries(chat,json_extract(data,'$.replyTo'));
-    CREATE INDEX IF NOT EXISTS delegation_prompts ON entries(json_extract(data,'$.delegationId'))
-        WHERE json_extract(data,'$.kind')='prompt' AND json_extract(data,'$.status')='pending';
     CREATE UNIQUE INDEX IF NOT EXISTS direct_pair ON chats(json_extract(data,'$.directPair')) WHERE json_extract(data,'$.directPair') IS NOT NULL;
     CREATE TABLE IF NOT EXISTS config(key TEXT PRIMARY KEY,data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(
@@ -129,22 +127,16 @@ impl Database {
             tx.execute_batch(include_str!("message_origins.sql"))?;
             tx.commit()?;
         }
+        if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 2 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(include_str!("remove_delegation_cards.sql"))?;
+            tx.commit()?;
+        }
         connection.execute(
         "UPDATE chats SET data=json_set(data,'$.isRunning',json('false'),'$.currentActivity',null)
         WHERE json_extract(data,'$.isRunning')=1",
         [],
     )?;
-        // Queued inbox deliveries survive a restart. Started deliveries need explicit confirmation.
-        connection.execute(
-            "UPDATE entries SET data=json_set(data,'$.delegation.state','interrupted','$.delegation.promptId',NULL,'$.delegation.promptChatId',NULL)
-             WHERE json_extract(data,'$.delegation.state') IN ('queued','running','waiting')
-               AND NOT EXISTS (
-                   SELECT 1 FROM inbox JOIN entries AS message ON message.chat=inbox.chat AND message.seq=inbox.seq
-                   WHERE inbox.state='pending' AND inbox.chat=json_extract(entries.data,'$.delegation.targetChatId')
-                     AND (json_extract(message.data,'$.delegatedFrom.entryId')=json_extract(entries.data,'$.id')
-                          OR (message.chat=entries.chat AND message.seq=entries.seq))
-               )", [],
-        )?;
         Ok(Self(Mutex::new(connection)))
     }
     fn transaction<Output>(
@@ -300,40 +292,70 @@ mod tests {
     }
 
     #[test]
-    fn a_delegation_keeps_its_pending_prompt_until_both_subscribers_finish() -> Result<()> {
-        use crate::domain::DelegationRef;
+    fn migration_removes_finished_tracking_cards_and_preserves_conversations() -> Result<()> {
         let home = tempfile::tempdir()?;
-        Database::open(home.path())?.transaction(|repos, events| {
-            for bot in ["alice", "bob"] {
-                repos.chats.save(&new_chat(bot,"bot",&json!({"name":bot})))?;
-            }
-            let room = new_chat("room","room",&json!({"memberIds":["alice","bob"]}));
-            repos.chats.save(&room)?;
-            let request = repos.append_entry("room", json!({"kind":"send-message","delegation":{"state":"queued"}}), events)?;
-            let tracking_id = request["id"].as_str().unwrap();
-            let link = DelegationRef {chat_id:"room".into(),entry_id:tracking_id.into()};
-            repos.inbox.deliver(&ChatSnapshot(room),&request,MessageSource::User,0)?;
-            let start = |bot| -> Result<_> {
-                let (_,job) = repos.inbox.reserve_next(bot)?.unwrap();
-                let delivery = job.delivery.unwrap();
-                assert!(repos.inbox.start(&delivery)?);
-                Ok(delivery)
-            };
-            let alice = start("alice")?;
-            let bob = start("bob")?;
-            let mut prompt = repos.append_entry("room", json!({"kind":"prompt","author":{"id":"bob"},"delegationId":tracking_id,"status":"pending"}), events)?;
-            repos.finish_delivery(&alice,Some(&link),events)?;
-            let tracking = || -> Result<Value> {Ok(repos.transcript.by_id("room",tracking_id)?["delegation"].clone())};
-            assert_eq!(tracking()?["state"],"waiting");
-            assert_eq!(tracking()?["promptId"],prompt["id"]);
-            prompt["status"]="answered".into();
-            repos.update_entry("room",&prompt,events)?;
-            repos.sync_delivery_state(&bob,Some(&link),events)?;
-            assert_eq!(tracking()?["state"],"running");
-            repos.finish_delivery(&bob,Some(&link),events)?;
-            assert_eq!(tracking()?["state"],"completed");
-            Ok(())
-        }, |_| {})
+        let store = Database::open(home.path())?;
+        {
+            let db = store.0.lock().unwrap();
+            db.execute_batch(r#"
+                INSERT INTO bots VALUES('alice','{"id":"alice"}');
+                INSERT INTO chats VALUES('room','{"id":"room","lastReadSeq":1}'),
+                    ('dm','{"id":"dm"}'), ('empty','{"id":"empty","lastReadSeq":9}');
+                INSERT INTO entries VALUES
+                    ('room',1,'{"id":"root","seq":1,"kind":"message","content":"Check the build"}'),
+                    ('room',2,'{"id":"tracker","seq":2,"kind":"send-message","replyTo":"root","delegation":{"targetChatId":"dm","state":"completed"}}'),
+                    ('room',3,'{"id":"nested","seq":3,"kind":"send-message","replyTo":"tracker","delegation":{"targetChatId":"dm","state":"failed"}}'),
+                    ('room',4,'{"id":"answer","seq":4,"kind":"send-message","replyTo":"nested","message":{"content":"Build passed"},"delegationId":"tracker"}'),
+                    ('room',5,'{"id":"last-card","seq":5,"kind":"send-message","delegation":{"targetChatId":"dm","state":"interrupted"}}'),
+                    ('empty',1,'{"id":"only-card","seq":1,"kind":"send-message","delegation":{"targetChatId":"dm","state":"completed"}}'),
+                    ('dm',1,'{"id":"question","seq":1,"kind":"send-message","author":{"id":"alice"},"delegatedFrom":{"chatId":"room","entryId":"tracker","rootId":"nested"}}'),
+                    ('dm',2,'{"id":"same-chat","seq":2,"kind":"send-message","delegation":{"targetChatId":"dm","state":"completed"}}'),
+                    ('dm',3,'{"id":"open","seq":3,"kind":"send-message","delegation":{"targetChatId":"room","state":"waiting"}}'),
+                    ('dm',4,'{"id":"prompt","seq":4,"kind":"prompt","status":"pending","delegationId":"open"}'),
+                    ('dm',5,'{"id":"task","seq":5,"kind":"send-message","task":{"status":"completed"},"delegation":{"targetChatId":"room","state":"completed"}}');
+                INSERT INTO inbox(bot,chat,seq,depth) VALUES('alice','dm',3,1);
+                DROP TABLE message_origins;
+                PRAGMA user_version=1;
+            "#)?;
+        }
+        drop(store);
+        for _ in 0..2 {
+            let store = Database::open(home.path())?;
+            store.transaction(
+                |repos, _| {
+                    let answer = repos.transcript.by_id("room", "answer")?;
+                    assert_eq!(answer["replyTo"], "root");
+                    assert!(answer.get("delegationId").is_none());
+                    for card in ["tracker", "nested", "last-card"] {
+                        assert!(!repos.transcript.contains("room", card)?);
+                    }
+                    let room = repos.chats.get("room")?;
+                    assert_eq!(room["lastMessageId"], "answer");
+                    assert_eq!(room["lastMessagePreview"], "Build passed");
+                    assert_eq!(room["unreadCount"], 1);
+                    let empty = repos.chats.get("empty")?;
+                    assert!(empty["lastMessageId"].is_null());
+                    assert_eq!(empty["lastReadSeq"], 0);
+                    assert_eq!(empty["hasUnread"], false);
+                    for message in ["question", "same-chat", "open", "prompt", "task"] {
+                        let entry = repos.transcript.by_id("dm", message)?;
+                        for obsolete in ["delegation", "delegatedFrom", "delegationId"] {
+                            assert!(entry.get(obsolete).is_none());
+                        }
+                    }
+                    assert_eq!(repos.inbox.list("alice")?[0]["messageId"], "open");
+                    let origin = repos
+                        .inbox
+                        .reply_destination("dm", "question", "alice")?
+                        .unwrap();
+                    assert_eq!(origin.chat_id, "room");
+                    assert_eq!(origin.message_id.as_deref(), Some("root"));
+                    Ok(())
+                },
+                |_| {},
+            )?;
+        }
+        Ok(())
     }
 
     #[test]

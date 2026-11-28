@@ -46,12 +46,6 @@ pub(crate) fn run_chat_turn(
                     entry.content(),
                     entry.status()
                 )
-            } else if let Some((target, state)) = entry.delegation_description() {
-                format!(
-                    "{author} delegated to {target} ({}): {}",
-                    state,
-                    entry.content()
-                )
             } else if let Some(decision) = entry.permission_decision() {
                 format!("{author} ({decision}): {}", entry.content())
             } else {

@@ -135,9 +135,7 @@ pub(crate) fn agent_action(
     }
     if action == AgentAction::Pass {
         if let Some(delivery) = &turn.delivery {
-            store.tx(|repos, events| {
-                repos.finish_delivery(delivery, turn.context.delegation.as_ref(), events)
-            })?;
+            store.tx(|repos, _| repos.inbox.finish(delivery))?;
         }
         turn.passed = true;
         return Ok(ActionResult::Passed);
@@ -145,14 +143,10 @@ pub(crate) fn agent_action(
     let (posted_entry, recipients) = store.tx(|repos, events| {
         let chat = repos.chats.snapshot(target)?;
         let message = compose_message(repos, &chat, &bot, input)?;
-        let parent = turn.context.delegation.as_ref();
         let reply_to = if returning {
             destination.and_then(|address| address.message_id.as_deref())
         } else if !cross
-            && (turn.asked_peer
-                || turn.context.requester.is_some()
-                || destination.is_some()
-                || parent.is_some())
+            && (turn.asked_peer || turn.context.requester.is_some() || destination.is_some())
         {
             turn.context.message_id.as_deref()
         } else {
@@ -195,7 +189,7 @@ pub(crate) fn agent_action(
             bail!("invalid_args: no recipient in the target conversation");
         }
         if let Some(delivery) = &turn.delivery {
-            repos.finish_delivery(delivery, parent, events)?;
+            repos.inbox.finish(delivery)?;
         }
         Ok((posted, recipients))
     })?;

@@ -4,7 +4,6 @@ import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import { Dialog, Spinner } from "#shared/ui/index.tsx";
 import { threadKey } from "../../model/store/queries.tsx";
 import { useStoreContext } from "../../model/store/StoreProvider.tsx";
-import { DelegationStatus } from "./DelegationStatus.tsx";
 
 export function ThreadDialog({
   chatId,
@@ -37,9 +36,6 @@ export function ThreadDialog({
             <p className="whitespace-pre-wrap break-words">
               {getRawText(entry) ?? getPrompt(entry)?.question}
             </p>
-            {(entry.delegation || entry.delegatedFrom) && (
-              <DelegationStatus entry={entry} onNavigate={onClose} />
-            )}
           </li>
         ))}
       </ol>

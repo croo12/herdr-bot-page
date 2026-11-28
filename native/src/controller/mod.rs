@@ -155,14 +155,14 @@ impl Controller<'_> {
                 )?;
                 Ok(json!(direct))
             }),
-            "cli.inbox" => self.store.tx(|repos, events| {
+            "cli.inbox" => self.store.tx(|repos, _| {
                 let bot = repos.bots.require_pane_owner(need(&params, "paneId")?)?;
                 let id = bot.as_str();
                 if let Some(message) = params["ack"].as_str() {
-                    repos.resolve_delivery(id, message, false, events)?;
+                    repos.inbox.resolve(id, message, false)?;
                 }
                 if let Some(message) = params["retry"].as_str() {
-                    repos.resolve_delivery(id, message, true, events)?;
+                    repos.inbox.resolve(id, message, true)?;
                 }
                 Ok(json!(repos.inbox.list(id)?))
             }),

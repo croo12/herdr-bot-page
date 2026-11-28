@@ -1,5 +1,5 @@
 use crate::{
-    domain::{bot::BotId, ChatJob, DelegationUpdate, Turn},
+    domain::{bot::BotId, ChatJob, Turn},
     infrastructure::AgentSessions,
     modules::{bots, turns},
     storage::Store,
@@ -41,15 +41,6 @@ pub(crate) fn run_chat(
                 return Ok(());
             }
         }
-        if let Some(link) = &job.context.delegation {
-            store.tx(|repos, events| {
-                repos.set_delegation_state(
-                    link,
-                    DelegationUpdate::Running { last_error: None },
-                    events,
-                )
-            })?;
-        }
         let mut turn = Turn::new(target, &job.seed, job.depth, job.context.clone());
         turn.delivery = job.delivery.clone();
         sessions.active.lock().unwrap().insert(bot.clone(), turn);
@@ -69,11 +60,6 @@ pub(crate) fn run_chat(
     result?;
     if let Some(turn) = turn {
         if !turn.passed && turn.spoken == 0 {
-            if job.context.delegation.is_some() {
-                anyhow::bail!(
-                    "{bot} finished without posting a reply or accepting the delegation."
-                );
-            }
             store.notice(target, &format!("{bot} finished without posting a reply."));
         }
     }

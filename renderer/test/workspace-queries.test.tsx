@@ -83,22 +83,21 @@ function workspace(call: AppApiTransport["call"]) {
   };
 }
 
-test("a thread retains a delegation update and result received during its initial read", async () => {
+test("a thread retains a prompt update and reply received during its initial read", async () => {
   const snapshot = deferred<TranscriptPage>();
   const { cache, emit, dispose } = workspace(async () => snapshot.promise);
   const key = threadKey("room", "root");
   const loading = cache.fetchQuery({ queryKey: key, queryFn: () => snapshot.promise });
-  const tracker = { id: "tracking", kind: "send-message", seq: 2, timestampMs: 0, replyTo: "root" };
-  const update = {
-    ...tracker,
-    delegation: {
-      targetChatId: "bot",
-      targetName: "Bot",
-      state: "waiting" as const,
-      promptId: "permission",
-    },
+  const prompt = {
+    id: "prompt",
+    kind: "prompt",
+    status: "pending",
+    seq: 2,
+    timestampMs: 0,
+    replyTo: "root",
   };
-  const reply = { id: "result", kind: "send-message", seq: 3, timestampMs: 0, replyTo: "tracking" };
+  const update = { ...prompt, status: "answered" };
+  const reply = { id: "result", kind: "send-message", seq: 3, timestampMs: 0, replyTo: "prompt" };
   emit({ seq: 1, type: "transcript.entryUpdated", payload: { chatId: "room", entry: update } });
   emit({ seq: 2, type: "transcript.entryAppended", payload: { chatId: "room", entry: reply } });
   emit({ seq: 3, type: "transcript.entryAppended", payload: { chatId: "other", entry: reply } });
@@ -107,7 +106,7 @@ test("a thread retains a delegation update and result received during its initia
     type: "transcript.entryAppended",
     payload: { chatId: "room", entry: { ...reply, id: "unrelated", replyTo: "another-root" } },
   });
-  snapshot.resolve({ entries: [tracker] });
+  snapshot.resolve({ entries: [prompt] });
   await loading;
   assert.deepEqual(cache.getQueryData<TranscriptPage>(key)?.entries, [update, reply]);
   dispose();

@@ -8,7 +8,6 @@ use crate::{
             AnswerPrompt, Navigation, PendingPrompt, PermissionReview, PromptAction, PromptAnswer,
             PromptKind,
         },
-        DelegationUpdate,
     },
     infrastructure::{
         herdr::{Herdr, HerdrAgent},
@@ -69,7 +68,6 @@ pub(crate) fn refresh_status(
             .as_ref()
             .map(|(chat, context)| context.request_chat(chat));
         let context = active_turn.as_ref().map(|(_, context)| context);
-        let delegation = context.and_then(|context| context.delegation.as_ref());
         store.tx(|repos, events| {
             // Two consecutive requests can display an identical terminal menu between polls.
             let new_request =
@@ -124,17 +122,6 @@ pub(crate) fn refresh_status(
                     entry.resolve_prompt();
                 }
                 repos.update(&previous_chat, &entry, events)?;
-                if let Some(link) = delegation {
-                    let update = if same_prompt {
-                        DelegationUpdate::Waiting {
-                            chat_id: previous_chat,
-                            prompt_id: entry.id()?.to_owned(),
-                        }
-                    } else {
-                        DelegationUpdate::Running { last_error: None }
-                    };
-                    repos.set_delegation_state(link, update, events)?;
-                }
             }
             if let Some(prompt) = prompt.as_ref().filter(|_| !same_prompt) {
                 let target = match (&addressed, origin.as_deref()) {
@@ -150,24 +137,12 @@ pub(crate) fn refresh_status(
                     }
                     _ => repos.chats.open_user_direct_id(&bot.id, events)?,
                 };
-                let mut entry = EntrySnapshot::pending_prompt(
-                    id,
-                    &bot.name,
-                    prompt,
-                    origin.as_deref(),
-                    delegation.map(|link| link.entry_id.as_str()),
-                );
+                let mut entry =
+                    EntrySnapshot::pending_prompt(id, &bot.name, prompt, origin.as_deref());
                 if let Some((sender, question)) = &addressed {
                     entry.address_prompt(sender, question, origin.as_deref() == Some(&target));
                 }
-                let entry = repos.append(&target, entry, events)?;
-                if let Some(link) = delegation {
-                    let update = DelegationUpdate::Waiting {
-                        chat_id: target,
-                        prompt_id: entry.id()?.to_owned(),
-                    };
-                    repos.set_delegation_state(link, update, events)?;
-                }
+                repos.append(&target, entry, events)?;
             }
             repos.update_bot_status(&bot.id, status, prompt.as_ref(), events)
         })?;
@@ -215,12 +190,6 @@ pub(crate) fn answer_locked(
 
     let answer = apply_action(&sessions.herdr, pane, provider, &prompt, request.action)?;
     let completed = answer.as_ref().filter(|_| !prompt.multi_select);
-    let delegation = sessions
-        .active
-        .lock()
-        .unwrap()
-        .get(id)
-        .and_then(|turn| turn.context.delegation.clone());
     let (profile, answered_chat) = store.tx(|repos, events| {
         let mut answered_chat = None;
         if let Some(answer) = completed {
@@ -245,13 +214,6 @@ pub(crate) fn answer_locked(
                         ..Default::default()
                     };
                     repos.append_message(&message, user, &metadata, events)?;
-                }
-                if let Some(link) = &delegation {
-                    repos.set_delegation_state(
-                        link,
-                        DelegationUpdate::Running { last_error: None },
-                        events,
-                    )?;
                 }
                 answered_chat = Some(entry.origin_chat_id().unwrap_or(&target).to_owned());
             }

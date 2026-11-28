@@ -1,8 +1,7 @@
 use super::ChatSnapshot;
 use crate::domain::ReplyDestination;
 use crate::domain::{
-    content, now, participant::Participant, ChatJob, DelegationUpdate, Delivery, MessageSource,
-    TurnContext,
+    content, now, participant::Participant, ChatJob, Delivery, MessageSource, TurnContext,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -182,7 +181,10 @@ impl<'db> Inbox<'db> {
             "UPDATE inbox SET state='queued' WHERE bot=? AND chat=? AND seq=?",
             params![bot, chat, seq],
         )?;
-        let mut context = TurnContext::from_entry(&chat, &entry);
+        let mut context = TurnContext {
+            message_id: entry["id"].as_str().map(str::to_owned),
+            ..Default::default()
+        };
         if entry["kind"] == "send-message" {
             let channel = super::Chats::new(self.0).snapshot(&chat)?;
             context.requester = entry["author"]["id"]
@@ -229,46 +231,18 @@ impl<'db> Inbox<'db> {
             params![delivery.bot, delivery.chat, delivery.seq],
         )? == 1)
     }
-    pub fn resolve(&self, bot: &str, message: &str, retry: bool) -> Result<Delivery> {
+    pub fn resolve(&self, bot: &str, message: &str, retry: bool) -> Result<()> {
         let condition=" WHERE bot=? AND (chat,seq) IN (SELECT chat,seq FROM entries WHERE json_extract(data,'$.id')=?) AND state IN ('pending','unconfirmed')";
         let operation = if retry {
             "UPDATE inbox SET state='pending',available=0,last_error=NULL,depth=min(depth,2)"
         } else {
             "DELETE FROM inbox"
         };
-        self.0
-            .query_row(
-                &format!("{operation}{condition} RETURNING chat,seq"),
-                [bot, message],
-                |row| {
-                    Ok(Delivery {
-                        bot: bot.into(),
-                        chat: row.get(0)?,
-                        seq: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?
-            .ok_or_else(|| anyhow::anyhow!("invalid_args: no matching inactive delivery"))
-    }
-    pub fn delegation_progress(&self, delivery: &Delivery) -> Result<DelegationUpdate> {
-        Ok(self.0.query_row(
-            "SELECT count(*),count(*) FILTER (WHERE state='working')>0,
-             max(CASE WHEN state='unconfirmed' THEN coalesce(last_error,'Delivery was not confirmed') ELSE last_error END)
-             FROM inbox WHERE chat=? AND seq=?",
-            params![delivery.chat, delivery.seq],
-            |row| {
-                let remaining: usize = row.get(0)?;
-                let working: bool = row.get(1)?;
-                let last_error: Option<String> = row.get(2)?;
-                Ok(match (working, last_error, remaining) {
-                    (true, last_error, _) => DelegationUpdate::Running { last_error },
-                    (false, Some(error), _) => DelegationUpdate::Failed(error),
-                    (false, None, 0) => DelegationUpdate::Completed,
-                    (false, None, _) => DelegationUpdate::Queued,
-                })
-            },
-        )?)
+        let changed = self
+            .0
+            .execute(&format!("{operation}{condition}"), [bot, message])?;
+        anyhow::ensure!(changed > 0, "invalid_args: no matching inactive delivery");
+        Ok(())
     }
 
     pub fn finish(&self, delivery: &Delivery) -> Result<()> {

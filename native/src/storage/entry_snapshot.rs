@@ -31,13 +31,6 @@ impl EntrySnapshot {
     pub fn status(&self) -> &str {
         domain::string_field(&self.0, "status")
     }
-    pub fn delegation_description(&self) -> Option<(&str, &str)> {
-        let info = &self.0["delegation"];
-        Some((
-            info["targetName"].as_str()?,
-            domain::string_field(info, "state"),
-        ))
-    }
     pub fn permission_decision(&self) -> Option<&str> {
         self.0["permissionDecision"].as_str()
     }

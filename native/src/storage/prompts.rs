@@ -42,13 +42,6 @@ impl<'db> Prompts<'db> {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn pending_for_delegation(&self, tracker: &str) -> Result<Option<(String, String)>> {
-        Ok(self.db.query_row(
-            "SELECT chat,json_extract(data,'$.id') FROM entries WHERE json_extract(data,'$.kind')='prompt'
-             AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.delegationId')=? ORDER BY rowid LIMIT 1",
-            [tracker], |row| Ok((row.get(0)?,row.get(1)?))
-        ).optional()?)
-    }
     pub(crate) fn matching(
         &self,
         bot: &str,
@@ -82,16 +75,11 @@ impl EntrySnapshot {
         name: &str,
         prompt: &PendingPrompt,
         origin: Option<&str>,
-        delegation_id: Option<&str>,
     ) -> Self {
-        let mut entry = json!({
+        Self(json!({
             "kind": "prompt", "prompt": prompt, "status": "pending",
             "originChatId": origin, "author": {"id": bot, "name": name},
-        });
-        if let Some(id) = delegation_id {
-            entry["delegationId"] = id.into();
-        }
-        Self(entry)
+        }))
     }
 
     pub(crate) fn matches_prompt(&self, prompt: &PendingPrompt) -> bool {
@@ -179,13 +167,8 @@ impl Repositories<'_> {
         };
         entry.resolve_prompt();
         self.update(chat, &entry, events)?;
-        let mut referral = EntrySnapshot::pending_prompt(
-            &review.reviewer_id,
-            &review.name,
-            prompt,
-            Some(&origin),
-            None,
-        );
+        let mut referral =
+            EntrySnapshot::pending_prompt(&review.reviewer_id, &review.name, prompt, Some(&origin));
         referral.0["promptTargetId"] = json!(worker.as_str());
         referral.0["replyTo"] = json!(destination.message_id);
         referral.set_review(review);
