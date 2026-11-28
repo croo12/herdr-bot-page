@@ -1,144 +1,183 @@
 use crate::{
-    domain::{content, need, patch, string_field, strings, MessageSource},
-    storage::{Repositories, Store},
+    domain::{bot::BotId, MessageSource},
+    storage::{ChatSnapshot, EntrySnapshot, Repositories, Store},
 };
-use anyhow::{bail, Result};
-use serde_json::{json, Value};
-fn readable_chat(repos: &Repositories, params: &Value) -> Result<Value> {
-    let chat_id = need(params, "chatId")?;
-    let chat = repos.chats.get(chat_id)?;
-    let caller = if let Some(pane) = params["paneId"].as_str().filter(|pane| !pane.is_empty()) {
-        repos.bots.pane_owner(pane)?
-    } else {
-        None
-    };
-    let bot = caller.as_ref().map(crate::domain::bot::BotId::as_str);
-    // The legacy bot destination resolves to the caller's conversation with that bot.
-    let direct = if chat["kind"] == "bot" {
+use anyhow::{bail, ensure, Result};
+use serde::Serialize;
+
+fn readable_chat(repos: &Repositories, id: &str, pane: Option<&str>) -> Result<ChatSnapshot> {
+    let chat = repos.chats.snapshot(id)?;
+    let caller = pane
+        .filter(|pane| !pane.is_empty())
+        .map(|pane| repos.bots.pane_owner(pane))
+        .transpose()?
+        .flatten();
+    let bot = caller.as_ref().map(BotId::as_str);
+    let chat = if chat.is_bot() {
         repos
             .chats
-            .direct(chat_id, bot.filter(|id| *id != chat_id))?
+            .direct_snapshot(id, bot.filter(|other| *other != id))?
+            .unwrap_or(chat)
     } else {
-        None
+        chat
     };
-    if !crate::domain::visible_to(direct.as_ref().unwrap_or(&chat), bot) {
-        bail!("invalid_args: not a participant")
-    }
-    Ok(direct.unwrap_or(chat))
+    ensure!(chat.visible_to(bot), "invalid_args: not a participant");
+    Ok(chat)
 }
-pub(crate) fn transcript_page(store: &Store, params: &Value) -> Result<Value> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TranscriptPage {
+    entries: Vec<EntrySnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_before_seq: Option<i64>,
+}
+pub(crate) fn transcript_page(
+    store: &Store,
+    chat_id: &str,
+    pane: Option<&str>,
+    before: i64,
+    limit: i64,
+) -> Result<TranscriptPage> {
     store.tx(|repos, _| {
-        let chat = readable_chat(repos, params)?;
-        let chat_id = need(&chat, "id")?;
-        let limit = params["limit"].as_i64().unwrap_or(200).clamp(1, 1000);
-        let mut rows = repos.transcript.page(
-            chat_id,
-            params["beforeSeq"].as_i64().unwrap_or(i64::MAX),
-            limit + 1,
-        )?;
-        let mut result = json!({});
-        if rows.len() > limit as usize {
-            rows.remove(0);
-            result["nextBeforeSeq"] = rows[0]["seq"].clone();
-        }
-        result["entries"] = json!(rows);
-        Ok(result)
-    })
-}
-pub(crate) fn transcript_thread(store: &Store, params: &Value) -> Result<Value> {
-    store.tx(|repos, _| {
-        let chat = readable_chat(repos, params)?;
-        Ok(json!({"entries":repos.transcript.thread(need(&chat,"id")?,need(params,"rootId")?)?}))
-    })
-}
-pub(crate) fn react(store: &Store, params: &Value) -> Result<Value> {
-    store.tx(|repos, events| {
-        let chat = readable_chat(repos, params)?;
-        let chat_id = need(&chat, "id")?;
-        let mut entry = repos.transcript.by_id(chat_id, need(params, "entryId")?)?;
-        let mut reactions = entry["reactions"].as_array().cloned().unwrap_or_default();
-        let reaction = json!({"by":"me","emoji":need(params,"emoji")?});
-        if let Some(index) = reactions.iter().position(|existing| existing == &reaction) {
-            reactions.remove(index);
+        let chat = readable_chat(repos, chat_id, pane)?;
+        let limit = limit.clamp(1, 1000);
+        let mut entries = repos
+            .transcript
+            .page_entries(chat.id()?, before, limit + 1)?;
+        let next_before_seq = if entries.len() > limit as usize {
+            entries.remove(0);
+            Some(entries[0].seq())
         } else {
-            reactions.push(reaction);
-        }
-        entry["reactions"] = json!(reactions);
-        repos.update_entry(chat_id, &entry, events)?;
-        Ok(json!({"entry":entry}))
+            None
+        };
+        Ok(TranscriptPage {
+            entries,
+            next_before_seq,
+        })
     })
 }
-pub(crate) fn search_messages(store: &Store, query: &str) -> Result<Value> {
+pub(crate) fn transcript_thread(
+    store: &Store,
+    chat_id: &str,
+    pane: Option<&str>,
+    root: &str,
+) -> Result<Vec<EntrySnapshot>> {
     store.tx(|repos, _| {
-        let query = query.trim().to_lowercase();
-        let mut hits = vec![];
-        if query.is_empty() {
-            return Ok(json!(hits));
-        }
-        repos.transcript.visit_messages(|chat, entry| {
-            if chat["kind"]=="direct" && chat["includesUser"]!=true { return true; }
-            let text = content(&entry);
-            if !text.to_lowercase().contains(&query) {
-                return true;
-            }
-            hits.push(
-                json!({"chatId":chat["id"],"chatName":chat["name"],"entryId":entry["id"],
-        "role":if entry["kind"]=="message"{"user"}else{"assistant"},"author":entry["author"]["name"],
-        "timestampMs":entry["timestampMs"],"snippet":text.chars().take(240).collect::<String>()}),
-            );
-            hits.len() < 100
-        })?;
-        Ok(json!(hits))
+        let chat = readable_chat(repos, chat_id, pane)?;
+        repos.transcript.thread_entries(chat.id()?, root)
     })
+}
+pub(crate) fn react(
+    store: &Store,
+    chat_id: &str,
+    pane: Option<&str>,
+    entry_id: &str,
+    emoji: &str,
+) -> Result<EntrySnapshot> {
+    store.tx(|repos, events| {
+        let chat = readable_chat(repos, chat_id, pane)?;
+        let id = chat.id()?;
+        let mut entry = repos.transcript.entry(id, entry_id)?;
+        entry.toggle_reaction(emoji);
+        repos.update(id, &entry, events)?;
+        Ok(entry)
+    })
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct MessageHit {
+    chat_id: String,
+    chat_name: String,
+    entry_id: String,
+    role: &'static str,
+    author: Option<String>,
+    timestamp_ms: Option<u64>,
+    snippet: String,
+}
+pub(crate) fn search_messages(store: &Store, query: &str) -> Result<Vec<MessageHit>> {
+    let query = query.trim().to_lowercase();
+    let mut hits = Vec::new();
+    if query.is_empty() {
+        return Ok(hits);
+    }
+    store.tx(|repos, _| {
+        repos.transcript.visit_chat_messages(|chat, entry| {
+            let text = entry.content();
+            if chat.visible_to(None) && text.to_lowercase().contains(&query) {
+                hits.push(MessageHit {
+                    chat_id: chat.id()?.to_owned(),
+                    chat_name: chat.name().to_owned(),
+                    entry_id: entry.id()?.to_owned(),
+                    role: if entry.kind() == "message" {
+                        "user"
+                    } else {
+                        "assistant"
+                    },
+                    author: entry.author_name().map(str::to_owned),
+                    timestamp_ms: entry.timestamp(),
+                    snippet: text.chars().take(240).collect(),
+                });
+            }
+            Ok(hits.len() < 100)
+        })
+    })?;
+    Ok(hits)
+}
+pub(crate) struct SendMessage<'a> {
+    pub chat_id: &'a str,
+    pub text: &'a str,
+    pub paths: Vec<String>,
+    pub nonce: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+    pub rich_text: Option<&'a str>,
 }
 pub(crate) fn send(
     store: &Store,
     user: &str,
     wake_bot: &dyn Fn(&str),
-    params: &Value,
-) -> Result<Value> {
-    let chat_id = need(params, "chatId")?;
-    let mut text = string_field(params, "text").to_owned();
-    let paths = strings(&params["attachmentPaths"]);
-    if !paths.is_empty() {
+    input: &SendMessage<'_>,
+) -> Result<String> {
+    let mut text = input.text.to_owned();
+    if !input.paths.is_empty() {
         text.push_str("\n\n");
-        text += &paths
+        text += &input
+            .paths
             .iter()
             .map(|path| format!("(attached: {path})"))
             .collect::<Vec<_>>()
             .join("\n");
     }
     if text.trim().is_empty() {
-        bail!("invalid_args: message is empty")
+        bail!("invalid_args: message is empty");
     }
     let (entry, recipients) = store.tx(|repos, events| {
-        let mut chat = repos.chats.get(chat_id)?;
-        if chat["kind"] == "bot" {
-            chat = repos.chats.open_direct(chat_id, None, events)?;
+        let mut chat = repos.chats.snapshot(input.chat_id)?;
+        if chat.is_bot() {
+            chat = repos
+                .chats
+                .open_direct_snapshot(input.chat_id, None, events)?;
         }
-        if chat["kind"] == "direct" && chat["includesUser"] != true {
-            bail!("invalid_args: user is not a participant")
-        }
-        let chat_id = need(&chat, "id")?;
-        if chat["archived"] == true {
-            bail!("invalid_args: archived conversation")
-        }
-        if let Some(nonce) = params["clientNonce"].as_str() {
-            if let Some(row) = repos.transcript.by_nonce(chat_id, nonce)? {
-                return Ok((row, Vec::new()));
+        ensure!(
+            chat.visible_to(None),
+            "invalid_args: user is not a participant"
+        );
+        ensure!(!chat.archived(), "invalid_args: archived conversation");
+        let chat_id = chat.id()?;
+        if let Some(nonce) = input.nonce {
+            if let Some(existing) = repos.transcript.existing_message(chat_id, nonce)? {
+                return Ok((existing, Vec::new()));
             }
         }
-        let mut entry = json!({
-            "kind": "message", "role": "user", "author": {"id": "user", "name": user},
-            "content": text, "isStreaming": false
-        });
-        patch(&mut entry, params, &["clientNonce", "replyTo", "richText"]);
-        let entry = repos.append_entry(chat_id, entry, events)?;
-        let recipients = repos.inbox.deliver(&chat, &entry, MessageSource::User, 0)?;
+        let entry = repos.append(
+            chat_id,
+            EntrySnapshot::user_message(user, &text, input.nonce, input.reply_to, input.rich_text),
+            events,
+        )?;
+        let recipients = repos.deliver(&chat, &entry, MessageSource::User, 0)?;
         Ok((entry, recipients))
     })?;
     for bot in recipients {
         wake_bot(&bot);
     }
-    Ok(json!({"entryId":entry["id"]}))
+    Ok(entry.id()?.to_owned())
 }

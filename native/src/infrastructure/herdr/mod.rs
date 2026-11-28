@@ -1,10 +1,13 @@
 mod agent;
+pub(crate) mod prompt_signature;
+mod review_request;
 use crate::domain::{
     bot::{ClaudePermissionMode, CodexPermissionMode, Provider},
     need,
 };
 pub(crate) use agent::HerdrAgent;
 use anyhow::{anyhow, bail, Context, Result};
+pub(crate) use review_request::{ReviewEvidence, ReviewMessage, ReviewRequest};
 use serde_json::Value;
 use std::{
     env,
@@ -267,9 +270,29 @@ impl Herdr {
         Ok(self.agents()?.into_iter().map(HerdrAgent::new).collect())
     }
     pub fn get_agent(&self, pane: &str) -> Result<HerdrAgent> {
-        Ok(HerdrAgent::new(
-            self.run(&["agent", "get", pane])?["agent"].clone(),
-        ))
+        let mut response = self.run(&["agent", "get", pane])?;
+        Ok(HerdrAgent::new(response["agent"].take()))
+    }
+    pub fn send_key(&self, pane: &str, key: &str) -> Result<()> {
+        self.run(&["agent", "send-keys", pane, key]).map(drop)
+    }
+    pub fn send_text(&self, pane: &str, text: &str) -> Result<()> {
+        self.run(&["pane", "send-text", pane, text]).map(drop)
+    }
+    pub fn submit_prompt(&self, pane: &str, text: &str, seconds: u64) -> Result<()> {
+        self.run_timeout(&["agent", "prompt", pane, text], seconds)
+            .map(drop)
+    }
+    pub fn close_pane(&self, pane: &str) -> Result<()> {
+        self.run(&["pane", "close", pane]).map(drop)
+    }
+    pub fn rename_agent(&self, pane: &str, name: Option<&str>) -> Result<()> {
+        self.run(&["agent", "rename", pane, name.unwrap_or("--clear")])
+            .map(drop)
+    }
+    pub fn agent_snapshot(&self, args: &[&str], seconds: u64) -> Result<HerdrAgent> {
+        let mut response = self.run_timeout(args, seconds)?;
+        Ok(HerdrAgent::new(response["agent"].take()))
     }
     pub fn agents(&self) -> Result<Vec<Value>> {
         parse_agent_list(self.run(&["agent", "list"])?)

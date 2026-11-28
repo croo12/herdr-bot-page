@@ -1,6 +1,7 @@
+use super::Events;
 use crate::domain::{
     bot::{AvatarColor, Bot, BotId, ProviderDraft},
-    Events,
+    prompt::PendingPrompt,
 };
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -19,8 +20,7 @@ pub(crate) struct BotSession {
     pub pane_id: Option<String>,
     pub status: Option<String>,
     pub adopted: Option<bool>,
-    #[serde(default)]
-    pub pending_prompt: Value,
+    pub pending_prompt: Option<PendingPrompt>,
 }
 
 impl BotSession {
@@ -211,7 +211,7 @@ fn write_launch_settings(facts: &mut Value, bot: &Bot, session: &BotSession) {
     facts["paneId"] = json!(session.pane_id);
     facts["status"] = json!(session.status);
     facts["adopted"] = json!(session.adopted);
-    facts["pendingPrompt"] = session.pending_prompt.clone();
+    facts["pendingPrompt"] = json!(session.pending_prompt);
 }
 
 impl super::Repositories<'_> {
@@ -231,27 +231,31 @@ impl super::Repositories<'_> {
         if let Some(key) = request_id {
             self.bots.remember_request(key, bot_id)?;
         }
-        events.push(("chat.listChanged", json!(self.chats.visible_list()?)));
+        self.chats.notify_list_changed(events)?;
         Ok(())
     }
 
-    pub(crate) fn update_bot_profile(&self, bot: &Bot, events: &mut Events) -> Result<Value> {
+    pub(crate) fn update_bot_profile(
+        &self,
+        bot: &Bot,
+        events: &mut Events,
+    ) -> Result<super::ChatSnapshot> {
         let mut profile = self.chats.get(bot.id.as_str())?;
         write_profile(&mut profile, bot);
         self.chats.save_changed(&profile, events)?;
-        Ok(profile)
+        Ok(super::ChatSnapshot(profile))
     }
 
     pub(crate) fn update_bot_status(
         &self,
         id: &BotId,
         status: &str,
-        prompt: Value,
+        prompt: Option<&PendingPrompt>,
         events: &mut Events,
     ) -> Result<()> {
         let mut row = self.chats.get(id.as_str())?;
         row["bot"]["status"] = status.into();
-        row["bot"]["pendingPrompt"] = prompt;
+        row["bot"]["pendingPrompt"] = json!(prompt);
         row["isRunning"] = (status == "working").into();
         row["currentActivity"] = if status == "working" {
             json!({"verb":"working"})
@@ -281,8 +285,8 @@ impl super::Repositories<'_> {
         };
         for owner in owners {
             if let Some((room, mut prompt)) = self.prompts.pending(&owner)? {
-                prompt["status"] = "resolved".into();
-                self.update_entry(&room, &prompt, events)?;
+                prompt.resolve_prompt();
+                self.update(&room, &prompt, events)?;
             }
             let mut profile = self.chats.get(&owner)?;
             profile["bot"]["paneId"] = json!((owner == id.as_str()).then_some(pane));
@@ -326,14 +330,14 @@ mod tests {
                 repos.bots.save_record(&profile)?;
             }
             repos.rebind_bot_pane(&BotId::from("reviewer"), "p2", events)?;
-            let owner = repos.chats.by_pane("p2")?;
+            let owner = repos.chats.by_pane("p2")?.0;
             assert_eq!(owner["id"], "reviewer");
             assert!(owner["bot"]["pendingPrompt"].is_null());
             assert_eq!(owner["bot"]["extra"], "preserve");
             let previous = repos.chats.get("previous")?;
             assert!(previous["bot"]["paneId"].is_null());
             assert!(previous["bot"]["pendingPrompt"].is_null());
-            assert_eq!(repos.chats.by_pane("p3")?["bot"]["pendingPrompt"]["signature"], "other");
+            assert_eq!(repos.chats.by_pane("p3")?.0["bot"]["pendingPrompt"]["signature"], "other");
             Ok(())
         })
     }
@@ -356,6 +360,9 @@ mod tests {
         store.tx(|repos, _| {
             repos.chats.save(&row)?;
             let id = BotId::from("reviewer");
+            let pending = repos.bots.session(&id)?.pending_prompt.unwrap();
+            assert_eq!(pending.signature, "waiting");
+            assert_eq!(pending.kind, crate::domain::prompt::PromptKind::Unknown);
             assert_eq!(
                 repos.bots.get(&id)?,
                 Bot {
@@ -374,6 +381,38 @@ mod tests {
                 }
             );
             assert_eq!(repos.chats.get("reviewer")?, row);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn pending_prompt_round_trips_options_and_clears_when_the_bot_resumes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path(), |_| {})?;
+        let id = BotId::from("reviewer");
+        let payload = json!({
+            "kind":"question", "signature":"choose", "title":null, "header":"Options",
+            "progress":{"done":1,"total":3}, "question":"Continue?", "body":["Pick one"],
+            "options":[{"key":"1","label":"Yes","detail":null,"selected":true,"checked":null}],
+            "multiSelect":false, "freeTextKey":null, "navigation":"cursor"
+        });
+        store.tx(|repos, events| {
+            let mut profile = new_chat(id.as_str(), "bot", &json!({"name":"Reviewer"}));
+            profile["bot"] = json!({"provider":"codex"});
+            repos.chats.save(&profile)?;
+            assert!(repos.bots.session(&id)?.pending_prompt.is_none());
+            let prompt: PendingPrompt = serde_json::from_value(payload.clone())?;
+            repos.update_bot_status(&id, "blocked", Some(&prompt), events)?;
+            assert_eq!(
+                repos.bots.registration(&id)?.session.pending_prompt,
+                Some(prompt)
+            );
+            assert_eq!(
+                repos.chats.get(id.as_str())?["bot"]["pendingPrompt"],
+                payload
+            );
+            repos.update_bot_status(&id, "working", None, events)?;
+            assert!(repos.bots.session(&id)?.pending_prompt.is_none());
             Ok(())
         })
     }

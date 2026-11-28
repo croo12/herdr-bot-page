@@ -1,4 +1,5 @@
-use crate::domain::{need, new_chat, Events};
+use super::Events;
+use crate::domain::{need, new_chat};
 use anyhow::anyhow;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -67,7 +68,7 @@ impl<'db> Chats<'db> {
         row["includesUser"] = peer.is_none().into();
         self.save(&row)?;
         if peer.is_none() {
-            events.push(("chat.listChanged", serde_json::json!(self.visible_list()?)));
+            self.notify_list_changed(events)?;
         }
         Ok(row)
     }
@@ -98,6 +99,11 @@ impl<'db> Chats<'db> {
             .filter(|chat| crate::domain::visible_to(chat, None))
             .collect())
     }
+    pub(crate) fn notify_list_changed(&self, events: &mut Events) -> Result<()> {
+        events.record("chat.listChanged", Value::Array(self.visible_list()?));
+        Ok(())
+    }
+
     pub(crate) fn get(&self, id: &str) -> Result<Value> {
         self.find(id)?.ok_or_else(|| anyhow!("unknown_chat: {id}"))
     }
@@ -127,24 +133,23 @@ impl<'db> Chats<'db> {
         )?;
         Ok(())
     }
-    pub(crate) fn save_changed(
-        &self,
-        chat: &Value,
-        events: &mut crate::domain::Events,
-    ) -> Result<()> {
+    pub(crate) fn save_changed(&self, chat: &Value, events: &mut Events) -> Result<()> {
         self.save(chat)?;
         if crate::domain::visible_to(chat, None) {
-            events.push(("chat.changed", chat.clone()));
+            events.record("chat.changed", chat.clone());
         }
         Ok(())
     }
 
-    pub(crate) fn by_pane(&self, pane: &str) -> Result<Value> {
+    pub(crate) fn by_pane(&self, pane: &str) -> Result<super::ChatSnapshot> {
         let owner = super::Bots::new(self.db).require_pane_owner(pane)?;
-        self.get(owner.as_str())
+        self.snapshot(owner.as_str())
     }
-    pub(crate) fn for_request(&self, params: &Value) -> Result<Option<Value>> {
-        let Some(request_id) = params["requestId"].as_str() else {
+    pub(crate) fn room_for_request(
+        &self,
+        request_id: Option<&str>,
+    ) -> Result<Option<super::ChatSnapshot>> {
+        let Some(request_id) = request_id else {
             return Ok(None);
         };
         Ok(self
@@ -152,17 +157,15 @@ impl<'db> Chats<'db> {
             .query_row(
                 "SELECT c.data FROM requests r JOIN chats c ON c.id=r.chat WHERE r.key=?",
                 [request_id],
-                |row| row.get(0),
+                |row| Ok(super::ChatSnapshot(row.get(0)?)),
             )
             .optional()?)
     }
-    pub(crate) fn remember(&self, params: &Value, chat: &Value) -> Result<()> {
-        if let Some(request_id) = params["requestId"].as_str() {
-            self.db.execute(
-                "INSERT INTO requests VALUES(?,?)",
-                params![request_id, need(chat, "id")?],
-            )?;
-        }
+    pub(crate) fn remember_request(&self, request_id: &str, chat_id: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO requests VALUES(?,?)",
+            params![request_id, chat_id],
+        )?;
         Ok(())
     }
     pub(crate) fn delete(&self, id: &str) -> Result<()> {

@@ -1,122 +1,160 @@
 use crate::{
-    domain::{bot::BotId, id, need, now, strings, Events},
-    storage::{Repositories, Store},
+    domain::{
+        bot::BotId,
+        task::{Execution, Outcome, StepState, Task, TaskStatus},
+    },
+    storage::{EntrySnapshot, Events, Repositories, Store},
 };
-use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use anyhow::{bail, ensure, Context, Result};
 
-/// Every transition replaces the version so a delayed click cannot restart a newer attempt.
-pub(crate) fn save_execution(
+pub(crate) fn save_task(
     repos: &Repositories,
     events: &mut Events,
     room: &str,
-    entry: &mut Value,
+    entry: &mut EntrySnapshot,
+    mut task: Task,
 ) -> Result<()> {
-    entry["task"]["updatedAt"] = now().into();
-    entry["task"]["execution"]["version"] = id().into();
-    repos.update_entry(room, entry, events)
+    task.touch();
+    entry.set_task(&task);
+    repos.update(room, entry, events)
 }
 
-pub(crate) fn control(store: &Store, params: &Value, pause: bool) -> Result<Value> {
-    let room = need(params, "chatId")?;
-    let entry_id = need(params, "entryId")?;
+#[derive(Clone, Copy)]
+pub(crate) enum TaskControl<'a> {
+    Run { assignee: &'a str },
+    Pause,
+}
+
+pub(crate) fn control(
+    store: &Store,
+    room: &str,
+    id: &str,
+    version: Option<&str>,
+    action: TaskControl,
+) -> Result<EntrySnapshot> {
     store.tx(|repos, events| {
-        let mut entry = repos.transcript.by_id(room, entry_id)?;
-        let task = &mut entry["task"];
-        if !task.is_object() || task["status"] == "completed" {
-            bail!("invalid_args: choose an unfinished task");
+        let mut entry = repos.transcript.entry(room, id)?;
+        let mut task = entry
+            .task()?
+            .filter(|task| task.status != TaskStatus::Completed)
+            .context("invalid_args: choose an unfinished task")?;
+        if let TaskControl::Run { assignee } = action {
+            ensure!(
+                task.assignee_id.as_deref() == Some(assignee),
+                "invalid_args: select the current assigned bot"
+            );
         }
-        if !pause && (task["assigneeId"].is_null() || task["assigneeId"] != params["assigneeId"]) {
-            bail!("invalid_args: select the current assigned bot");
-        }
-        let execution = &mut task["execution"];
-        if execution["version"] != params["version"] {
-            bail!("invalid_args: execution has changed");
-        }
-        if pause {
-            match execution["state"].as_str() {
-                Some("queued") => execution["state"] = "paused".into(),
-                Some("running") => execution["pauseAfterStep"] = true.into(),
+        ensure!(
+            task.version() == version,
+            "invalid_args: execution has changed"
+        );
+        match action {
+            TaskControl::Pause => match &mut task.execution {
+                Some(execution) if execution.state == StepState::Queued => {
+                    execution.state = StepState::Paused
+                }
+                Some(execution) if execution.state == StepState::Running => {
+                    execution.pause_after_step = Some(true)
+                }
                 _ => bail!("invalid_args: task is not executing"),
+            },
+            TaskControl::Run { assignee } => {
+                ensure!(
+                    task.execution.as_ref().is_none_or(|execution| matches!(
+                        execution.state,
+                        StepState::Paused | StepState::Blocked
+                    )),
+                    "invalid_args: task is already executing"
+                );
+                let execution = task
+                    .execution
+                    .get_or_insert_with(|| Execution::new(StepState::Queued));
+                execution.state = StepState::Queued;
+                execution.detail = None;
+                execution.pause_after_step = Some(false);
+                ensure!(
+                    repos.chats.snapshot(room)?.has_member(assignee),
+                    "invalid_args: the assigned bot is no longer in the room"
+                );
+                task.status = TaskStatus::InProgress;
             }
-        } else {
-            if !matches!(
-                execution["state"].as_str(),
-                None | Some("paused" | "blocked")
-            ) {
-                bail!("invalid_args: task is already executing");
-            }
-            execution["state"] = "queued".into();
-            execution["detail"] = Value::Null;
-            execution["pauseAfterStep"] = false.into();
-            if !strings(&repos.chats.get(room)?["memberIds"])
-                .contains(&need(task, "assigneeId")?.to_owned())
-            {
-                bail!("invalid_args: the assigned bot is no longer in the room");
-            }
-            task["status"] = "in_progress".into();
         }
-        save_execution(repos, events, room, &mut entry)?;
+        save_task(repos, events, room, &mut entry, task)?;
         Ok(entry)
     })
 }
 
-pub(crate) fn report(store: &Store, params: &Value) -> Result<Value> {
-    let room = need(params, "chatId")?;
-    let entry_id = need(params, "entryId")?;
-    let attempt = need(params, "attemptId")?;
-    let pane = need(params, "paneId")?;
-    let outcome = need(params, "outcome")?;
-    let summary = need(params, "summary")?.trim();
+pub(crate) struct StepReport<'a> {
+    pub room: &'a str,
+    pub entry_id: &'a str,
+    pub attempt: &'a str,
+    pub pane: &'a str,
+    pub outcome: Outcome,
+    pub summary: &'a str,
+}
+
+pub(crate) fn report(store: &Store, report: &StepReport<'_>) -> Result<EntrySnapshot> {
+    let StepReport {
+        room,
+        entry_id,
+        attempt,
+        pane,
+        outcome,
+        summary,
+    } = *report;
+    let summary = summary.trim();
     store.tx(|repos, events| {
-        let mut entry = repos.transcript.by_id(room, entry_id)?;
-        let task = &mut entry["task"];
-        let assignee = need(task, "assigneeId")?.to_owned();
-        let registered = repos.bots.registration(&BotId::from(assignee.as_str()))?;
-        let execution = &mut task["execution"];
-        if execution["paneId"] != pane
-            || registered.session.pane_id.as_deref() != Some(pane)
-            || !strings(&repos.chats.get(room)?["memberIds"]).contains(&assignee)
-        {
-            bail!("invalid_args: only the assigned room bot can report this step");
-        }
-        if execution["lastReportAttempt"] == attempt
-            && execution["outcome"] == outcome
-            && execution["checkpoint"] == summary
+        let mut entry = repos.transcript.entry(room, entry_id)?;
+        let mut task = entry.task()?.context("invalid_args: message has no task")?;
+        let assignee = task
+            .assignee_id
+            .as_deref()
+            .context("invalid_args: missing assigneeId")?;
+        let registered = repos.bots.registration(&BotId::from(assignee))?;
+        let execution = task
+            .execution
+            .as_mut()
+            .context("invalid_args: only the assigned room bot can report this step")?;
+        ensure!(
+            execution.pane_id.as_deref() == Some(pane)
+                && registered.session.pane_id.as_deref() == Some(pane)
+                && repos.chats.snapshot(room)?.has_member(assignee),
+            "invalid_args: only the assigned room bot can report this step"
+        );
+        if execution.last_report_attempt.as_deref() == Some(attempt)
+            && execution.outcome == Some(outcome)
+            && execution.checkpoint.as_deref() == Some(summary)
         {
             return Ok(entry);
         }
-        if execution["state"] != "running" || execution["attemptId"] != attempt {
-            bail!("invalid_args: no matching active task step");
-        }
-        let state = match outcome {
-            "completed" => "completed",
-            "blocked" => "blocked",
-            "continue" if execution["checkpoint"] == summary => {
-                execution["detail"] = "The bot repeated its previous checkpoint.".into();
-                "blocked"
+        ensure!(
+            execution.state == StepState::Running
+                && execution.attempt_id.as_deref() == Some(attempt),
+            "invalid_args: no matching active task step"
+        );
+        execution.state = match outcome {
+            Outcome::Completed => {
+                task.status = TaskStatus::Completed;
+                StepState::Completed
             }
-            "continue" if execution["pauseAfterStep"] == true => "paused",
-            "continue" => "queued",
-            _ => bail!("invalid_args: unknown report outcome"),
+            Outcome::Blocked => StepState::Blocked,
+            Outcome::Continue if execution.checkpoint.as_deref() == Some(summary) => {
+                execution.detail = Some("The bot repeated its previous checkpoint.".into());
+                StepState::Blocked
+            }
+            Outcome::Continue if execution.pause_after_step == Some(true) => StepState::Paused,
+            Outcome::Continue => StepState::Queued,
         };
-        execution["state"] = state.into();
-        execution["checkpoint"] = summary.into();
-        execution["lastReportAttempt"] = attempt.into();
-        execution["outcome"] = outcome.into();
-        execution["pauseAfterStep"] = false.into();
-        if state == "completed" {
-            task["status"] = "completed".into();
-        }
-        repos.append_entry(
+        execution.checkpoint = Some(summary.into());
+        execution.last_report_attempt = Some(attempt.into());
+        execution.outcome = Some(outcome);
+        execution.pause_after_step = Some(false);
+        repos.append(
             room,
-            json!({
-                "kind":"send-message", "message":{"type":"text","content":summary},
-                "author":{"id":assignee,"name":registered.bot.name}, "replyTo":entry_id
-            }),
+            EntrySnapshot::bot_message(assignee, &registered.bot.name, summary, Some(entry_id)),
             events,
         )?;
-        save_execution(repos, events, room, &mut entry)?;
+        save_task(repos, events, room, &mut entry, task)?;
         Ok(entry)
     })
 }

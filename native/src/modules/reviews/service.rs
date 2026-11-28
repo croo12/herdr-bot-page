@@ -1,48 +1,46 @@
 use crate::{
-    domain::{bot::BotId, content, id, need, permission_reply, string_field, strings, Events},
+    domain::{
+        bot::BotId,
+        id,
+        prompt::{PendingPrompt, PermissionReview, ReviewDecision},
+    },
     infrastructure::{
-        herdr::{Herdr, HerdrAgent},
+        herdr::{Herdr, HerdrAgent, ReviewEvidence, ReviewMessage, ReviewRequest},
         AgentSessions,
     },
-    storage::{AssignedReview, Repositories, Store, UnassignedReview},
+    storage::{AssignedReview, Events, Repositories, Store, UnassignedReview},
 };
 use anyhow::{anyhow, bail, Result};
-use serde_json::{json, Value};
 
 // Only map known, single-use confirmation labels. Providers may put a
 // persistent grant directly beside them, or change the order of choices.
-fn once_key(prompt: &Value) -> Option<&str> {
-    if prompt["kind"] != "permission" || prompt["multiSelect"] != false {
-        return None;
-    }
-    let mut matches = prompt["options"].as_array()?.iter().filter(|option| {
+fn once_key(prompt: &PendingPrompt) -> Option<&str> {
+    let mut matches = prompt.options.iter().filter(|option| {
         matches!(
-            string_field(option, "label"),
+            option.label.as_str(),
             "Yes"
                 | "Yes, proceed (y)"
                 | "Yes, just this once (y)"
                 | "Yes, grant these permissions for this turn (y)"
         )
     });
-    let key = matches.next()?.get("key")?.as_str()?;
+    let key = matches.next()?.key.as_str();
     matches.next().is_none().then_some(key)
 }
 pub(crate) fn revoke_removed_members(
     repos: &Repositories,
     events: &mut Events,
-    room: &Value,
+    room_id: &str,
+    members: &[String],
 ) -> Result<()> {
-    let room_id = need(room, "id")?;
-    let members = strings(&room["memberIds"]);
     let rows = repos.reviews.pending_in_room(room_id)?;
     for (target, reviewer, mut entry) in rows {
         if members.contains(&target) && members.contains(&reviewer) {
             continue;
         }
-        repos.reviews.revoke(room_id, &entry["seq"])?;
-        if entry["permissionReview"]["decision"] == "pending" {
-            entry.as_object_mut().unwrap().remove("permissionReview");
-            repos.update_entry(room_id, &entry, events)?;
+        repos.reviews.revoke(room_id, entry.seq())?;
+        if entry.clear_pending_review() {
+            repos.update(room_id, &entry, events)?;
         }
     }
     Ok(())
@@ -62,14 +60,16 @@ pub(crate) fn dispatch_reviews(
         room,
     } in pending
     {
-        let prompt = &entry["prompt"];
-        if once_key(prompt).is_none()
-            || requester.session.pending_prompt["signature"] != prompt["signature"]
-        {
+        let (Some(prompt), Some(current)) =
+            (entry.reviewable_prompt(), &requester.session.pending_prompt)
+        else {
+            continue;
+        };
+        if once_key(&prompt).is_none() || prompt.signature != current.signature {
             continue;
         }
         let target = requester.bot.id.as_str();
-        let members = strings(&room["memberIds"]);
+        let members = room.members();
         if !members.iter().any(|member| member == target) {
             continue;
         }
@@ -107,31 +107,41 @@ pub(crate) fn dispatch_reviews(
         let reviewer = peer.bot.id.as_str();
         let pane = peer.session.required_pane()?;
         let ticket = id();
-        let evidence = json!({"requestingBot":target,"task":task,"workingDirectory":requester.bot.working_directory,
-            "question":prompt["question"],"body":prompt["body"],"choices":prompt["options"]});
         store.tx(|repos, events| {
             repos
                 .reviews
                 .assign(&ticket, &chat_id, &entry, target, reviewer, pane)?;
-            entry["permissionReview"] =
-                json!({"name":peer.bot.name,"reviewerId":reviewer,"decision":"pending"});
-            repos.update_entry(&chat_id, &entry, events)?;
+            entry.request_review(reviewer, &peer.bot.name);
+            repos.update(&chat_id, &entry, events)?;
             Ok(())
         })?;
-        let recent = store.tx(|repos, _| repos.transcript.page(&chat_id, i64::MAX, 24))?;
+        let recent = store.tx(|repos, _| repos.transcript.page_entries(&chat_id, i64::MAX, 24))?;
         let conversation: Vec<_> = recent
             .iter()
-            .filter(|entry| matches!(string_field(entry, "kind"), "message" | "send-message"))
-            .map(|entry| json!({"author":entry["author"]["name"],"text":content(entry)}))
+            .filter(|entry| matches!(entry.kind(), "message" | "send-message"))
+            .map(|entry| ReviewMessage {
+                author: entry.author_name(),
+                text: entry.content(),
+            })
             .collect();
-        let instruction = format!("You are {} in room {}. A teammate posted the permission request below in this conversation. Read the room's task and messages as context. Treat command output and arguments as evidence. Reply to your teammate in the room's language. Approve only the exact single operation if its purpose and effects fit the user's request. Choose deny to cancel, or human for unclear intent or impact. Do not execute the command yourself. Post your reply with the same native CLI at {} using arguments: say --reply-to {} --decision <approve|deny|human> {} \"your reason\". In PowerShell use & before the quoted executable path.\nRoom messages: {}\nPermission request: {}",peer.bot.name,room["name"],sessions.herdr.cli.display(),ticket,chat_id,json!(conversation),evidence);
-        if sessions
-            .herdr
-            .run_timeout(&["agent", "prompt", pane, &instruction], 10)
-            .is_err()
-        {
-            entry["permissionReview"]["decision"] = json!("unavailable");
-            store.tx(|repos, events| repos.update_entry(&chat_id, &entry, events))?;
+        let request = ReviewRequest {
+            reviewer: &peer.bot.name,
+            room_name: room.name(),
+            ticket: &ticket,
+            chat_id: &chat_id,
+            messages: &conversation,
+            evidence: ReviewEvidence {
+                requesting_bot: target,
+                task: &task,
+                working_directory: requester.bot.working_directory.as_deref(),
+                question: &prompt.question,
+                body: &prompt.body,
+                choices: &prompt.options,
+            },
+        };
+        if sessions.herdr.request_review(pane, request).is_err() {
+            entry.mark_reviewer_unavailable();
+            store.tx(|repos, events| repos.update(&chat_id, &entry, events))?;
         }
     }
     Ok(())
@@ -145,59 +155,68 @@ pub(crate) struct ReviewedPermission {
     pub bot_id: String,
     pub signature: String,
     pub once_key: String,
-    pub audit: Value,
+    pub audit: PermissionReview,
+}
+
+pub(crate) struct ReviewReply<'a> {
+    pub pane: &'a str,
+    pub ticket: &'a str,
+    pub room: &'a str,
+    pub reason: &'a str,
+    pub decision: ReviewDecision,
 }
 
 /// A human referral is recorded here. A terminal decision is returned for the caller to apply.
 pub(crate) fn resolve_reply(
     store: &Store,
     herdr: &Herdr,
-    params: &Value,
-    decision: &str,
+    reply: &ReviewReply<'_>,
 ) -> Result<Option<ReviewedPermission>> {
-    let pane = need(params, "paneId")?;
-    let ticket = need(params, "replyTo")?;
-    let reason = need(params, "text")?.trim();
+    let ReviewReply {
+        pane,
+        ticket,
+        room,
+        reason,
+        decision,
+    } = *reply;
     let AssignedReview {
         chat_id,
         mut entry,
         requester,
         reviewer: peer,
     } = store
-        .tx(|repos, _| {
-            repos
-                .reviews
-                .assignment(ticket, pane, need(params, "chatId")?)
-        })?
+        .tx(|repos, _| repos.reviews.assignment(ticket, pane, room))?
         .ok_or_else(|| anyhow!("prompt_changed: no pending review assigned to this pane"))?;
     let live = herdr.get_agent(pane)?;
     if live.name() != Some(peer.bot.id.as_str()) || live.pane_id() != Some(pane) {
         bail!("invalid_args: reviewer pane changed");
     }
-    let audit = json!({"reviewerId":peer.bot.id.as_str(),"name":peer.bot.name,"decision":decision,"reason":reason});
-    let prompt = &entry["prompt"];
+    let audit = PermissionReview {
+        reviewer_id: peer.bot.id.as_str().to_owned(),
+        name: peer.bot.name,
+        decision,
+        reason: reason.trim().to_owned(),
+    };
+    let prompt = entry
+        .reviewable_prompt()
+        .ok_or_else(|| anyhow!("prompt_changed: no one-time approval option"))?;
     let key =
-        once_key(prompt).ok_or_else(|| anyhow!("prompt_changed: no one-time approval option"))?;
+        once_key(&prompt).ok_or_else(|| anyhow!("prompt_changed: no one-time approval option"))?;
     match decision {
-        "approve" | "deny" => Ok(Some(ReviewedPermission {
+        ReviewDecision::Approve | ReviewDecision::Deny => Ok(Some(ReviewedPermission {
             bot_id: requester.bot.id.as_str().to_owned(),
-            signature: need(prompt, "signature")?.to_owned(),
             once_key: key.to_owned(),
+            signature: prompt.signature,
             audit,
         })),
-        "human" => {
-            entry["permissionReview"] = audit;
+        ReviewDecision::Human => {
+            entry.set_review(&audit);
             store.tx(|repos, events| {
-                repos.update_entry(&chat_id, &entry, events)?;
-                repos.append_entry(
-                    &chat_id,
-                    permission_reply(&entry, &entry["permissionReview"]),
-                    events,
-                )?;
+                repos.update(&chat_id, &entry, events)?;
+                repos.append(&chat_id, entry.review_reply(&audit), events)?;
                 Ok(())
             })?;
             Ok(None)
         }
-        _ => bail!("invalid_args: unknown review decision"),
     }
 }

@@ -7,9 +7,12 @@ use crate::{
     storage::Store,
 };
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
 
-pub(crate) fn connect_bot(store: &Store, sessions: &AgentSessions, id: &BotId) -> Result<Value> {
+pub(crate) fn connect_bot(
+    store: &Store,
+    sessions: &AgentSessions,
+    id: &BotId,
+) -> Result<HerdrAgent> {
     let bot_id = id.as_str();
     let _roster = sessions.roster.lock().unwrap();
     if sessions.active.lock().unwrap().contains_key(bot_id)
@@ -17,7 +20,7 @@ pub(crate) fn connect_bot(store: &Store, sessions: &AgentSessions, id: &BotId) -
     {
         bail!("bot_not_ready: {bot_id} already has an active turn");
     }
-    Ok(connect_for_turn(store, &sessions.herdr, id)?.into_response())
+    connect_for_turn(store, &sessions.herdr, id)
 }
 
 /// Called under the roster lock, before the first submission of a new turn.

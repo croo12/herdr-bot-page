@@ -78,6 +78,40 @@ fn model_catalog_preserves_the_ipc_shape_for_aliases_and_empty_results() {
 }
 
 #[test]
+fn updating_settings_distinguishes_an_omitted_field_from_null() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let _host = start(home, &home.join("unused-herdr"));
+    ipc::request(
+        home,
+        "settings.update",
+        &json!({
+            "defaultProvider": "codex", "defaultPermissionMode": "ask",
+        }),
+    )
+    .unwrap();
+    let cleared = ipc::request(
+        home,
+        "settings.update",
+        &json!({
+            "defaultProvider": null,
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        cleared,
+        json!({
+            "defaultProvider": null, "defaultPermissionMode": "ask",
+            "defaultWorkingFolder": null, "terminal": null,
+        })
+    );
+    assert_eq!(
+        ipc::request(home, "settings.get", &Value::Null).unwrap(),
+        cleared
+    );
+}
+
+#[test]
 fn managed_creation_requires_the_models_and_effort_supported_by_each_provider() {
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path();

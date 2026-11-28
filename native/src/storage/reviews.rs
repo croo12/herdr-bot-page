@@ -1,18 +1,20 @@
-use super::RegisteredBot;
+use super::{ChatSnapshot, EntrySnapshot, RegisteredBot};
+use crate::domain::prompt::PendingPrompt;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::json;
 
 pub(crate) struct UnassignedReview {
     pub chat_id: String,
-    pub entry: Value,
+    pub entry: EntrySnapshot,
     pub requester: RegisteredBot,
-    pub room: Value,
+    pub room: ChatSnapshot,
 }
 
 pub(crate) struct AssignedReview {
     pub chat_id: String,
-    pub entry: Value,
+    pub entry: EntrySnapshot,
     pub requester: RegisteredBot,
     pub reviewer: RegisteredBot,
 }
@@ -38,20 +40,23 @@ impl<'db> Reviews<'db> {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn pending_in_room(&self, room_id: &str) -> Result<Vec<(String, String, Value)>> {
+    pub(crate) fn pending_in_room(
+        &self,
+        room_id: &str,
+    ) -> Result<Vec<(String, String, EntrySnapshot)>> {
         let mut statement = self.db.prepare("SELECT r.target,r.reviewer,e.data FROM permission_reviews r JOIN entries e ON e.chat=r.chat AND e.seq=r.seq WHERE r.chat=? AND json_extract(e.data,'$.status')='pending'")?;
         let rows = statement
             .query_map([room_id], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Value>(2)?,
+                    EntrySnapshot(row.get(2)?),
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
-    pub(crate) fn revoke(&self, room: &str, seq: &Value) -> Result<()> {
+    pub(crate) fn revoke(&self, room: &str, seq: i64) -> Result<()> {
         self.db.execute(
             "DELETE FROM permission_reviews WHERE chat=? AND seq=?",
             params![room, seq],
@@ -67,9 +72,9 @@ impl<'db> Reviews<'db> {
         let rows = statement.query_map([], |row| {
             Ok(UnassignedReview {
                 chat_id: row.get(0)?,
-                entry: row.get(1)?,
+                entry: EntrySnapshot(row.get(1)?),
                 requester: row.get(2)?,
-                room: row.get(3)?,
+                room: ChatSnapshot(row.get(3)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -78,7 +83,7 @@ impl<'db> Reviews<'db> {
         &self,
         ticket: &str,
         chat: &str,
-        entry: &Value,
+        entry: &EntrySnapshot,
         target: &str,
         reviewer: &str,
         pane: &str,
@@ -89,8 +94,8 @@ impl<'db> Reviews<'db> {
             params![
                 ticket,
                 chat,
-                entry["seq"],
-                entry["prompt"]["signature"].as_str(),
+                entry.seq(),
+                entry.0["prompt"]["signature"].as_str(),
                 target,
                 reviewer,
                 pane
@@ -115,10 +120,48 @@ impl<'db> Reviews<'db> {
                 params![ticket, pane, chat],
                 |row| Ok(AssignedReview {
                     chat_id: row.get(0)?,
-                    entry: row.get(1)?,
+                    entry: EntrySnapshot(row.get(1)?),
                     requester: row.get(2)?,
                     reviewer: row.get(3)?,
                 }),
             ).optional()?)
+    }
+}
+
+impl EntrySnapshot {
+    pub(crate) fn reviewable_prompt(&self) -> Option<PendingPrompt> {
+        let prompt = &self.0["prompt"];
+        // Older or incomplete records must explicitly identify a single-choice permission.
+        if prompt["kind"] != "permission" || prompt["multiSelect"] != false {
+            return None;
+        }
+        PendingPrompt::deserialize(prompt).ok()
+    }
+
+    pub(crate) fn request_review(&mut self, reviewer: &str, name: &str) {
+        self.0["permissionReview"] =
+            json!({"name":name,"reviewerId":reviewer,"decision":"pending"});
+    }
+
+    pub(crate) fn mark_reviewer_unavailable(&mut self) {
+        self.0["permissionReview"]["decision"] = "unavailable".into();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_choice_mode_does_not_make_a_legacy_prompt_eligible_for_review() {
+        let mut entry = EntrySnapshot(json!({
+            "prompt": { "kind": "permission", "signature": "test",
+                        "options": [{ "key": "1", "label": "Yes" }] }
+        }));
+        assert!(entry.reviewable_prompt().is_none());
+        entry.0["prompt"]["multiSelect"] = true.into();
+        assert!(entry.reviewable_prompt().is_none());
+        entry.0["prompt"]["multiSelect"] = false.into();
+        assert!(entry.reviewable_prompt().is_some());
     }
 }

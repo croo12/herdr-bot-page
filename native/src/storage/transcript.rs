@@ -1,3 +1,4 @@
+use super::{ChatSnapshot, EntrySnapshot};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -9,12 +10,19 @@ impl<'db> Transcript<'db> {
     pub(crate) fn new(db: &'db Connection) -> Self {
         Self { db }
     }
-    pub(crate) fn page(&self, chat: &str, before: i64, limit: i64) -> Result<Vec<Value>> {
+    pub(crate) fn page_entries(
+        &self,
+        chat: &str,
+        before: i64,
+        limit: i64,
+    ) -> Result<Vec<EntrySnapshot>> {
         let mut statement = self
             .db
             .prepare("SELECT data FROM entries WHERE chat=? AND seq<? ORDER BY seq DESC LIMIT ?")?;
         let mut entries = statement
-            .query_map(params![chat, before, limit], |row| row.get(0))?
+            .query_map(params![chat, before, limit], |row| {
+                Ok(EntrySnapshot(row.get(0)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         entries.reverse();
         Ok(entries)
@@ -62,17 +70,21 @@ impl<'db> Transcript<'db> {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn by_nonce(&self, chat: &str, nonce: &str) -> Result<Option<Value>> {
+    pub(crate) fn existing_message(
+        &self,
+        chat: &str,
+        nonce: &str,
+    ) -> Result<Option<EntrySnapshot>> {
         Ok(self
             .db
             .query_row(
                 "SELECT data FROM entries WHERE chat=? AND json_extract(data,'$.clientNonce')=?",
                 [chat, nonce],
-                |row| row.get(0),
+                |row| Ok(EntrySnapshot(row.get(0)?)),
             )
             .optional()?)
     }
-    pub(crate) fn thread(&self, chat_id: &str, root: &str) -> Result<Vec<Value>> {
+    pub(crate) fn thread_entries(&self, chat_id: &str, root: &str) -> Result<Vec<EntrySnapshot>> {
         let mut query = self.db.prepare(
             "WITH RECURSIVE thread(id) AS (
                 VALUES (?2)
@@ -83,12 +95,15 @@ impl<'db> Transcript<'db> {
              SELECT data FROM entries WHERE chat=?1 AND json_extract(data,'$.id') IN (SELECT id FROM thread) ORDER BY seq",
         )?;
         let rows = query
-            .query_map(params![chat_id, root], |row| row.get::<_, Value>(0))?
+            .query_map(params![chat_id, root], |row| Ok(EntrySnapshot(row.get(0)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
     // Stream newest first so the caller can stop after the requested number of matches.
-    pub(crate) fn visit_messages(&self, mut visit: impl FnMut(Value, Value) -> bool) -> Result<()> {
+    pub(crate) fn visit_chat_messages(
+        &self,
+        mut visit: impl FnMut(ChatSnapshot, EntrySnapshot) -> Result<bool>,
+    ) -> Result<()> {
         let mut statement = self.db.prepare(
             "SELECT c.data,e.data FROM entries e JOIN chats c ON c.id=e.chat
              WHERE json_extract(e.data,'$.kind') IN ('message','send-message')
@@ -96,7 +111,7 @@ impl<'db> Transcript<'db> {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            if !visit(row.get(0)?, row.get(1)?) {
+            if !visit(ChatSnapshot(row.get(0)?), EntrySnapshot(row.get(1)?))? {
                 break;
             }
         }

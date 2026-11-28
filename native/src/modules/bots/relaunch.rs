@@ -71,7 +71,7 @@ pub(crate) fn relaunch_bot(
                 .any(|agent| agent.pane_id() == Some(*pane) && agent.name() == Some(bot_id))
         }),
         Err(error) => {
-            let _ = herdr.run(&["pane", "close", new_pane]);
+            let _ = herdr.close_pane(new_pane);
             return Err(error);
         }
     };
@@ -90,7 +90,7 @@ pub(crate) fn relaunch_bot(
         return Err(error);
     }
     if let Some(pane) = old_pane.filter(|_| registered.session.adopted != Some(true)) {
-        herdr.run(&["pane", "close", pane])?;
+        herdr.close_pane(pane)?;
     }
     Ok(bot.id)
 }
@@ -102,15 +102,15 @@ fn transfer_name(
     previous: Option<&str>,
 ) -> Result<()> {
     if let Some(pane) = previous {
-        herdr.run(&["agent", "rename", pane, "--clear"])?;
+        herdr.rename_agent(pane, None)?;
     }
-    herdr.run(&["agent", "rename", replacement, name])?;
+    herdr.rename_agent(replacement, Some(name))?;
     Ok(())
 }
 
 fn restore_pane(herdr: &Herdr, name: &str, replacement: &str, previous: Option<&str>) {
-    let _ = herdr.run(&["pane", "close", replacement]);
+    let _ = herdr.close_pane(replacement);
     if let Some(pane) = previous {
-        let _ = herdr.run(&["agent", "rename", pane, name]);
+        let _ = herdr.rename_agent(pane, Some(name));
     }
 }

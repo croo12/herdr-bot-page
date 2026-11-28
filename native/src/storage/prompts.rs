@@ -1,6 +1,8 @@
+use super::EntrySnapshot;
+use crate::domain::prompt::{PendingPrompt, PermissionReview, PromptAnswer};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
-use serde_json::Value;
+use serde_json::json;
 
 pub(crate) struct Prompts<'db> {
     db: &'db Connection,
@@ -10,7 +12,7 @@ impl<'db> Prompts<'db> {
         Self { db }
     }
 
-    pub(crate) fn pending(&self, bot: &str) -> Result<Option<(String, Value)>> {
+    pub(crate) fn pending(&self, bot: &str) -> Result<Option<(String, EntrySnapshot)>> {
         Ok(self
             .db
             .query_row(
@@ -18,7 +20,7 @@ impl<'db> Prompts<'db> {
              AND json_extract(data,'$.author.id')=? AND json_extract(data,'$.status')='pending'
              ORDER BY rowid DESC LIMIT 1",
                 [bot],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, EntrySnapshot(row.get(1)?))),
             )
             .optional()?)
     }
@@ -29,12 +31,90 @@ impl<'db> Prompts<'db> {
             [tracker], |row| Ok((row.get(0)?,row.get(1)?))
         ).optional()?)
     }
-    pub(crate) fn matching(&self, bot: &str, signature: &str) -> Result<Option<(String, Value)>> {
+    pub(crate) fn matching(
+        &self,
+        bot: &str,
+        signature: &str,
+    ) -> Result<Option<(String, EntrySnapshot)>> {
         Ok(self.db.query_row(
             "SELECT chat,data FROM entries WHERE json_extract(data,'$.author.id')=?
              AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.prompt.signature')=?
              ORDER BY rowid DESC LIMIT 1",
-            [bot, signature], |row| Ok((row.get(0)?, row.get(1)?)),
+            [bot, signature], |row| Ok((row.get(0)?, EntrySnapshot(row.get(1)?))),
         ).optional()?)
+    }
+}
+
+impl EntrySnapshot {
+    pub(crate) fn pending_prompt(
+        bot: &str,
+        name: &str,
+        prompt: &PendingPrompt,
+        origin: Option<&str>,
+        delegation_id: Option<&str>,
+    ) -> Self {
+        let mut entry = json!({
+            "kind": "prompt", "prompt": prompt, "status": "pending",
+            "originChatId": origin, "author": {"id": bot, "name": name},
+        });
+        if let Some(id) = delegation_id {
+            entry["delegationId"] = id.into();
+        }
+        Self(entry)
+    }
+
+    pub(crate) fn matches_prompt(&self, prompt: &PendingPrompt) -> bool {
+        self.0["prompt"]["signature"].as_str() == Some(&prompt.signature)
+            || self.0["prompt"]["kind"] == "unknown"
+    }
+
+    pub(crate) fn set_prompt(&mut self, prompt: &PendingPrompt) {
+        self.0["prompt"] = json!(prompt);
+    }
+
+    pub(crate) fn resolve_prompt(&mut self) {
+        self.0["status"] = "resolved".into();
+    }
+
+    pub(crate) fn origin_chat_id(&self) -> Option<&str> {
+        self.0["originChatId"].as_str()
+    }
+
+    pub(crate) fn set_review(&mut self, review: &PermissionReview) {
+        self.0["permissionReview"] = json!({
+            "reviewerId": review.reviewer_id, "name": review.name,
+            "decision": review.decision, "reason": review.reason,
+        });
+    }
+
+    pub(crate) fn clear_pending_review(&mut self) -> bool {
+        if self.0["permissionReview"]["decision"] == "pending" {
+            if let Some(record) = self.0.as_object_mut() {
+                record.remove("permissionReview");
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn review_reply(&self, review: &PermissionReview) -> Self {
+        Self(json!({
+            "kind": "send-message",
+            "author": {"id": review.reviewer_id, "name": review.name},
+            "replyTo": self.0["id"],
+            "permissionDecision": review.decision,
+            "message": {"type": "text", "content": review.reason},
+        }))
+    }
+
+    pub(crate) fn answer_prompt(&mut self, answer: &PromptAnswer<'_>) {
+        self.0["answer"] = match answer {
+            PromptAnswer::Option(option) => {
+                json!({"kind": "option", "key": option.key, "label": option.label})
+            }
+            PromptAnswer::Cancelled => json!({"kind": "cancelled"}),
+            PromptAnswer::Text(text) => json!({"kind": "text", "text": text}),
+        };
+        self.0["status"] = "answered".into();
     }
 }

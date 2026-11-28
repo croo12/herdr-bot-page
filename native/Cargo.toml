@@ -23,4 +23,5 @@ wait-timeout = "0.2"
 clap = { version = "4", features = ["derive"] }
 
 [dev-dependencies]
+proc-macro2 = "1"
 syn = { version = "3", features = ["full", "visit"] }

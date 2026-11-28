@@ -1,6 +1,10 @@
 mod bots;
+mod chat_snapshot;
 mod chats;
+pub(crate) use chat_snapshot::ChatSnapshot;
 mod entries;
+mod entry_snapshot;
+pub(crate) use entry_snapshot::EntrySnapshot;
 mod inbox;
 mod prompts;
 mod reviews;
@@ -8,7 +12,6 @@ mod settings;
 mod tasks;
 mod transcript;
 
-use crate::domain::Events;
 use anyhow::Result;
 use bots::Bots;
 pub(crate) use bots::{BotSession, RegisteredBot};
@@ -30,6 +33,18 @@ use std::{
 use tasks::Tasks;
 use transcript::Transcript;
 
+/// Changes are published in insertion order only after their transaction commits.
+#[derive(Default)]
+pub(crate) struct Events {
+    pending: Vec<(&'static str, Value)>,
+}
+
+impl Events {
+    fn record(&mut self, kind: &'static str, payload: Value) {
+        self.pending.push((kind, payload));
+    }
+}
+
 pub(crate) struct Store {
     db: Database,
     sequence: AtomicU64,
@@ -50,7 +65,7 @@ impl Store {
         work: impl FnOnce(&Repositories, &mut Events) -> Result<Output>,
     ) -> Result<Output> {
         self.db.transaction(work, |events| {
-            for (kind, payload) in events {
+            for (kind, payload) in events.pending {
                 let seq = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
                 (self.emit)(json!({"seq":seq,"type":kind,"payload":payload}));
             }
@@ -140,7 +155,7 @@ impl Database {
             prompts: Prompts::new(&tx),
             reviews: Reviews::new(&tx),
         };
-        let mut events = Events::new();
+        let mut events = Events::default();
         let result = work(&repositories, &mut events)?;
         tx.commit()?;
         // Hold the writer lock until these events have been published in commit order.
@@ -227,15 +242,14 @@ mod tests {
         let db = Database::open(dir.path())?;
         db.transaction(|repos,events|{
             for bot in ["a","b"] {repos.chats.save(&crate::domain::new_chat(bot,"bot",&json!({"name":"같은 이름"})))?;}
-            let mut room=crate::domain::new_chat("r","room",&json!({"memberIds":["a","b"]}));
+            let room=crate::domain::new_chat("r","room",&json!({"memberIds":["a","b"]}));
             repos.chats.save(&room)?;
             let rich=json!({"content":[{"content":[{"type":"mention","attrs":{"id":"b","label":"같은 이름"}}]}]});
             let message=repos.append_entry("r",json!({"kind":"message","content":"@같은이름","richText":rich.to_string()}),events)?;
             repos.inbox.deliver(&room,&message,MessageSource::User,0)?;
             assert!(repos.inbox.list("a")?.is_empty());
             assert_eq!(repos.inbox.list("b")?[0]["messageId"],message["id"]);
-            room["memberIds"]=json!(["a"]);
-            repos.inbox.keep_members(&room)?;
+            repos.inbox.keep_members("r", &["a".to_owned()])?;
             assert!(repos.inbox.list("b")?.is_empty());
             Ok(())
         }, |_|{})
@@ -312,12 +326,12 @@ mod tests {
         let home = tempfile::tempdir()?;
         let db = Database::open(home.path())?;
         let chat = json!({"id": "room-1", "kind": "room"});
-        let request = json!({"requestId": "retry-1"});
+        let request = "retry-1";
         let failed: Result<()> = db.transaction(
             |repos, events| {
                 repos.chats.save(&chat)?;
-                repos.chats.remember(&request, &chat)?;
-                events.push(("chat", chat.clone()));
+                repos.chats.remember_request(request, "room-1")?;
+                events.record("chat", chat.clone());
                 anyhow::bail!("abort transaction")
             },
             |_| panic!("published an event for a rolled-back chat"),
@@ -326,19 +340,20 @@ mod tests {
         db.transaction(
             |repos, events| {
                 assert!(repos.chats.list()?.is_empty());
-                assert!(repos.chats.for_request(&request)?.is_none());
+                assert!(repos.chats.room_for_request(Some(request))?.is_none());
                 repos.chats.save(&chat)?;
-                repos.chats.remember(&request, &chat)?;
-                events.push(("chat", chat.clone()));
+                repos.chats.remember_request(request, "room-1")?;
+                events.record("chat", chat.clone());
                 Ok(())
             },
             |events| {
-                assert_eq!(events, vec![("chat", chat.clone())]);
+                assert_eq!(events.pending, vec![("chat", chat.clone())]);
                 let reader = Database::open(home.path()).unwrap();
                 reader
                     .transaction(
                         |repos, _| {
-                            assert_eq!(repos.chats.for_request(&request)?, Some(chat.clone()));
+                            let recovered = repos.chats.room_for_request(Some(request))?.unwrap();
+                            assert_eq!(recovered.0, chat);
                             Ok(())
                         },
                         |_| {},

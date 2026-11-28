@@ -1,10 +1,10 @@
 use crate::{
-    domain::{bot::Bot, need, strings, DelegationRef, DelegationUpdate, MessageSource},
+    domain::{bot::Bot, DelegationRef, DelegationUpdate, MessageSource},
     infrastructure::AgentSessions,
-    storage::{Repositories, Store},
+    storage::{ChatSnapshot, EntrySnapshot, Repositories, Store},
 };
 use anyhow::{anyhow, bail, Result};
-use serde_json::{json, Value};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentAction {
     Say,
@@ -13,49 +13,71 @@ pub(crate) enum AgentAction {
     Direct,
 }
 
-fn message_entry(repos: &Repositories, chat: &Value, bot: &Bot, params: &Value) -> Result<Value> {
-    let chat_id = need(chat, "id")?;
-    let bot_id = bot.id.as_str();
-    let text = need(params, "text")?;
+pub(crate) struct ActionInput<'a> {
+    pub pane: &'a str,
+    pub chat_id: &'a str,
+    pub text: Option<&'a str>,
+    pub reply_to: Option<&'a str>,
+}
+pub(crate) enum ActionResult {
+    Passed,
+    Posted { chat_id: String, entry_id: String },
+}
+
+fn message_entry(
+    repos: &Repositories,
+    chat: &ChatSnapshot,
+    bot: &Bot,
+    input: &ActionInput,
+) -> Result<EntrySnapshot> {
+    let text = input
+        .text
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| anyhow!("invalid_args: missing text"))?;
     anyhow::ensure!(
-        chat["archived"] != true && strings(&chat["memberIds"]).iter().any(|id| id == bot_id),
+        !chat.archived() && chat.has_member(bot.id.as_str()),
         "invalid_args: bot is not a current participant"
     );
-    let mut entry = json!({
-        "kind":"send-message",
-        "author":{"id":bot_id,"name":bot.name},
-        "message":{"type":"text","content":text}
-    });
-    if let Some(parent) = params["replyTo"].as_str() {
+    if let Some(parent) = input.reply_to {
         anyhow::ensure!(
-            repos.transcript.contains(chat_id, parent)?,
+            repos.transcript.contains(chat.id()?, parent)?,
             "invalid_args: reply target is not in this chat"
         );
-        entry["replyTo"] = parent.into();
     }
-    Ok(entry)
+    Ok(EntrySnapshot::bot_message(
+        bot.id.as_str(),
+        &bot.name,
+        text,
+        input.reply_to,
+    ))
 }
 pub(crate) fn agent_action(
     store: &Store,
     sessions: &AgentSessions,
     wake_bot: &dyn Fn(&str),
     action: AgentAction,
-    params: &Value,
-) -> Result<Value> {
-    let pane = need(params, "paneId")?;
+    input: &ActionInput<'_>,
+) -> Result<ActionResult> {
+    let pane = input.pane;
     let bot = store.tx(|repos, _| repos.bots.get(&repos.bots.require_pane_owner(pane)?))?;
     let bot_id = bot.id.as_str();
-    let requested = need(params, "chatId")?;
+    let requested = input.chat_id;
     let mut active = sessions.active.lock().unwrap();
     if action == AgentAction::Direct && !active.contains_key(bot_id) {
         let (result, recipients) = store.tx(|repos, events| {
-            let dm = repos.chats.open_direct(requested, Some(bot_id), events)?;
-            let entry = message_entry(repos, &dm, &bot, params)?;
-            let entry = repos.append_entry(need(&dm, "id")?, entry, events)?;
-            let recipients = repos
-                .inbox
-                .deliver(&dm, &entry, MessageSource::Bot(bot_id), 0)?;
-            Ok((json!({"chatId":dm["id"],"entryId":entry["id"]}), recipients))
+            let dm = repos
+                .chats
+                .open_direct_snapshot(requested, Some(bot_id), events)?;
+            let entry = message_entry(repos, &dm, &bot, input)?;
+            let entry = repos.append(dm.id()?, entry, events)?;
+            let recipients = repos.deliver(&dm, &entry, MessageSource::Bot(bot_id), 0)?;
+            Ok((
+                ActionResult::Posted {
+                    chat_id: dm.id()?.to_owned(),
+                    entry_id: entry.id()?.to_owned(),
+                },
+                recipients,
+            ))
         })?;
         drop(active);
         for recipient in recipients {
@@ -68,23 +90,25 @@ pub(crate) fn agent_action(
         .ok_or_else(|| anyhow!("bot_not_ready: no open turn for {bot_id}"))?;
     let cross = matches!(action, AgentAction::Delegate | AgentAction::Direct);
     let target_chat = store.tx(|repos, events| {
-        let chat = repos.chats.get(requested)?;
-        if cross && chat["kind"] == "bot" {
+        let chat = repos.chats.snapshot(requested)?;
+        if cross && chat.is_bot() {
             if turn.depth >= 2 || turn.delegated {
                 bail!("invalid_args: delegation is not available for this turn")
             }
-            return repos.chats.open_direct(requested, Some(bot_id), events);
+            return repos
+                .chats
+                .open_direct_snapshot(requested, Some(bot_id), events);
         }
         if !cross && requested == bot_id && turn.chat != requested {
-            let active_chat = repos.chats.get(&turn.chat)?;
-            if active_chat["kind"] == "direct" && active_chat["includesUser"] == true {
+            let active_chat = repos.chats.snapshot(&turn.chat)?;
+            if active_chat.is_direct() && active_chat.visible_to(None) {
                 return Ok(active_chat);
             }
         }
         Ok(chat)
     })?;
-    let target = need(&target_chat, "id")?;
-    if target_chat["archived"] == true {
+    let target = target_chat.id()?;
+    if target_chat.archived() {
         bail!("invalid_args: archived conversation")
     }
     if !cross && target != turn.chat {
@@ -95,9 +119,8 @@ pub(crate) fn agent_action(
             || turn.delegated
             || target == turn.chat
             || target == bot_id
-            || (target_chat["kind"] == "direct" && target_chat["includesUser"] == true)
-            || (target_chat["kind"] != "bot"
-                && !strings(&target_chat["memberIds"]).contains(&bot_id.to_owned())))
+            || (target_chat.is_direct() && target_chat.visible_to(None))
+            || (!target_chat.is_bot() && !target_chat.has_member(bot_id)))
     {
         bail!("invalid_args: delegation is not available for this target or turn")
     }
@@ -111,27 +134,21 @@ pub(crate) fn agent_action(
             })?;
         }
         turn.passed = true;
-        return Ok(json!({"passed":true}));
+        return Ok(ActionResult::Passed);
     }
     let (posted_entry, recipients) = store.tx(|repos, events| {
-        let chat = repos.chats.get(target)?;
-        let mut entry = message_entry(repos, &chat, &bot, params)?;
+        let chat = repos.chats.snapshot(target)?;
+        let mut entry = message_entry(repos, &chat, &bot, input)?;
         let parent = turn.context.delegation.as_ref();
         let (posted, recipients) = if cross {
             let origin = parent.map_or(turn.chat.as_str(), |link| &link.chat_id);
             let root = parent
                 .map(|link| link.root_id.as_str())
                 .or(turn.context.message_id.as_deref());
-            let mut tracking = entry.clone();
-            tracking["replyTo"] = json!(root);
-            let destination = repos.chats.get(requested)?;
-            tracking["delegation"] =
-                json!({"targetChatId":target,"targetName":destination["name"],"state":"queued"});
-            if let Some(link) = parent {
-                tracking["delegation"]["parentId"] = json!(link.entry_id);
-            }
-            let tracking = repos.append_entry(origin, tracking, events)?;
-            let tracker_id = need(&tracking, "id")?;
+            let destination = repos.chats.snapshot(requested)?;
+            let tracking = entry.delegation_tracker(target, destination.name(), root, parent);
+            let tracking = repos.append(origin, tracking, events)?;
+            let tracker_id = tracking.id()?;
             let link = DelegationRef {
                 chat_id: origin.into(),
                 entry_id: tracker_id.into(),
@@ -140,11 +157,10 @@ pub(crate) fn agent_action(
             let posted = if origin == target {
                 tracking
             } else {
-                entry["delegatedFrom"] =
-                    json!({"chatId":link.chat_id,"entryId":link.entry_id,"rootId":link.root_id});
-                repos.append_entry(target, entry, events)?
+                entry.set_delegated_from(&link);
+                repos.append(target, entry, events)?
             };
-            let recipients = repos.inbox.deliver(
+            let recipients = repos.deliver(
                 &chat,
                 &posted,
                 MessageSource::Delegation(bot_id),
@@ -160,22 +176,14 @@ pub(crate) fn agent_action(
             (posted, recipients)
         } else {
             if let Some(link) = parent.filter(|link| link.chat_id == target) {
-                entry["delegationId"] = json!(link.entry_id);
-                if entry["replyTo"].is_null() {
-                    entry["replyTo"] = json!(link.root_id);
-                }
+                entry.link_reply(link);
             }
-            let posted = repos.append_entry(target, entry, events)?;
+            let posted = repos.append(target, entry, events)?;
             let recipients =
-                repos
-                    .inbox
-                    .deliver(&chat, &posted, MessageSource::Bot(bot_id), turn.depth + 1)?;
+                repos.deliver(&chat, &posted, MessageSource::Bot(bot_id), turn.depth + 1)?;
             if let Some(link) = parent.filter(|link| link.chat_id != target) {
                 if repos.transcript.contains(&link.chat_id, &link.entry_id)? {
-                    repos.append_entry(&link.chat_id, json!({
-                        "kind":"send-message","author":posted["author"],"message":posted["message"],
-                        "replyTo":link.root_id,"delegationId":link.entry_id
-                    }), events)?;
+                    repos.append(&link.chat_id, posted.reply_in_origin(link), events)?;
                 }
             }
             (posted, recipients)
@@ -193,5 +201,8 @@ pub(crate) fn agent_action(
     for recipient in recipients {
         wake_bot(&recipient);
     }
-    Ok(json!({"chatId":target,"entryId":posted_entry["id"]}))
+    Ok(ActionResult::Posted {
+        chat_id: target.to_owned(),
+        entry_id: posted_entry.id()?.to_owned(),
+    })
 }

@@ -133,7 +133,7 @@ impl BotSetup<'_> {
             .iter()
             .filter(|agent| agent.pane_id() != Some(pane_id.as_str()));
         ensure_bot_id_available(store, &bot.id, other_agents)?;
-        herdr.run(&["agent", "rename", &pane_id, bot_id])?;
+        herdr.rename_agent(&pane_id, Some(bot_id))?;
         let session = BotSession {
             pane_id: Some(pane_id),
             status: agent.status().map(str::to_owned),

@@ -279,6 +279,7 @@ dependencies = [
  "clap",
  "dirs",
  "fs2",
+ "proc-macro2",
  "regex",
  "rusqlite",
  "serde",

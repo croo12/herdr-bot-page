@@ -1,6 +1,6 @@
-use super::{Repositories, Store};
+use super::{Events, Repositories, Store};
 use crate::domain::{
-    id, now, record_latest_entry, DelegationRef, DelegationUpdate, Delivery, Events, TurnContext,
+    id, now, record_latest_entry, DelegationRef, DelegationUpdate, Delivery, TurnContext,
 };
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -21,10 +21,10 @@ impl Repositories<'_> {
         self.transcript.insert(chat_id, seq, &entry)?;
         record_latest_entry(&mut chat, &entry);
         if crate::domain::visible_to(&chat, None) {
-            events.push((
+            events.record(
                 "transcript.entryAppended",
                 json!({"chatId":chat_id,"entry":entry}),
-            ));
+            );
         }
         self.chats.save_changed(&chat, events)?;
         Ok(entry)
@@ -116,10 +116,10 @@ impl Repositories<'_> {
     ) -> Result<()> {
         self.transcript.update(chat_id, entry)?;
         if crate::domain::visible_to(&self.chats.get(chat_id)?, None) {
-            events.push((
+            events.record(
                 "transcript.entryUpdated",
                 json!({"chatId":chat_id,"entry":entry}),
-            ));
+            );
         }
         Ok(())
     }

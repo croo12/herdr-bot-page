@@ -138,6 +138,17 @@ impl<'ast> Visit<'ast> for References {
 
 type Edges = BTreeMap<(String, String), BTreeSet<String>>;
 
+// Macro bodies can contain paths that syn's AST visitor does not traverse.
+fn references_serde_json(tokens: proc_macro2::TokenStream) -> bool {
+    use proc_macro2::TokenTree;
+
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "serde_json" || ident == "r#serde_json",
+        TokenTree::Group(group) => references_serde_json(group.stream()),
+        _ => false,
+    })
+}
+
 fn inspect(directory: &Path, root: &Path, edges: &mut Edges, errors: &mut Vec<String>) {
     for entry in fs::read_dir(directory).unwrap() {
         let path = entry.unwrap().path();
@@ -181,6 +192,14 @@ fn inspect(directory: &Path, root: &Path, edges: &mut Edges, errors: &mut Vec<St
                 ..References::default()
             };
             let source = fs::read_to_string(&path).unwrap();
+            if refs.module.first().is_some_and(|root| root == "modules")
+                && references_serde_json(source.parse().unwrap())
+            {
+                errors.push(format!(
+                    "use a typed interface instead of serde_json in native/src/{}",
+                    relative.display()
+                ));
+            }
             let file =
                 syn::parse_file(&source).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             if relative == Path::new("lib.rs") {
@@ -263,6 +282,29 @@ fn engine_module_dependencies_match_reviewed_edges() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let errors = dependency_errors(&root, DEPENDENCIES);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[test]
+fn feature_json_check_covers_aliases_and_macro_arguments() {
+    let root = tempfile::tempdir().unwrap();
+    let feature = root.path().join("modules/chats");
+    fs::create_dir_all(&feature).unwrap();
+    for source in [
+        "use serde_json as wire;",
+        "extern crate serde_json as wire;",
+        "fn build() { ::serde_json::json!({}); }",
+        "fn check() { assert!(r#serde_json::Value::Null.is_null()); }",
+    ] {
+        fs::write(feature.join("mod.rs"), source).unwrap();
+        assert_eq!(dependency_errors(root.path(), "").len(), 1, "{source}");
+    }
+    fs::write(
+        feature.join("mod.rs"),
+        r#"// serde_json
+        const HELP: &str = "serde_json";"#,
+    )
+    .unwrap();
+    assert!(dependency_errors(root.path(), "").is_empty());
 }
 
 #[test]

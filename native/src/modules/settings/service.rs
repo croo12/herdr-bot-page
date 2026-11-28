@@ -1,38 +1,29 @@
 use crate::{
-    domain::patch,
-    storage::{Repositories, Store},
+    domain::settings::{AppSettings, SettingsUpdate},
+    storage::Store,
 };
 use anyhow::Result;
-use serde_json::{json, Value};
 
-fn load(repos: &Repositories) -> Result<Value> {
-    Ok(repos.settings.get()?.unwrap_or_else(|| {
-        json!({
-            "defaultWorkingFolder": null,
-            "defaultProvider": null,
-            "defaultPermissionMode": null,
-            "terminal": null,
-        })
-    }))
+pub(crate) fn get_settings(store: &Store) -> Result<AppSettings> {
+    store.tx(|repos, _| repos.settings.get())
 }
 
-pub(crate) fn get_settings(store: &Store) -> Result<Value> {
-    store.tx(|repos, _| load(repos))
-}
-pub(crate) fn update_settings(store: &Store, params: &Value) -> Result<Value> {
+pub(crate) fn update_settings(store: &Store, update: SettingsUpdate) -> Result<AppSettings> {
     store.tx(|repos, _| {
-        let mut value = load(repos)?;
-        patch(
-            &mut value,
-            params,
-            &[
-                "defaultWorkingFolder",
-                "defaultProvider",
-                "defaultPermissionMode",
-                "terminal",
-            ],
-        );
-        repos.settings.save(&value)?;
-        Ok(value)
+        let mut settings = repos.settings.get()?;
+        if let Some(folder) = update.default_working_folder {
+            settings.default_working_folder = folder;
+        }
+        if let Some(provider) = update.default_provider {
+            settings.default_provider = provider;
+        }
+        if let Some(mode) = update.default_permission_mode {
+            settings.default_permission_mode = mode;
+        }
+        if let Some(terminal) = update.terminal {
+            settings.terminal = terminal;
+        }
+        repos.settings.save(&settings)?;
+        Ok(settings)
     })
 }

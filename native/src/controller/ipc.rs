@@ -1,5 +1,6 @@
-use super::wire_error;
+use super::WireError;
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -13,6 +14,22 @@ use std::{
 
 const ENDPOINT: &str = "native-host.json";
 const REQUEST_LIMIT: u64 = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct Request {
+    token: String,
+    #[serde(default)]
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Response {
+    Value(Value),
+    Error(WireError),
+}
 pub(crate) fn listen<Host: Send + Sync + 'static>(
     home: &Path,
     host: &Arc<Host>,
@@ -54,15 +71,13 @@ fn serve_client(
     if line.len() as u64 > REQUEST_LIMIT {
         bail!("request too large")
     }
-    let request: Value = serde_json::from_str(&line)?;
-    if request["token"] != secret {
+    let request: Request = serde_json::from_str(&line)?;
+    if request.token != secret {
         bail!("invalid token")
     }
-    let method = request["method"].as_str().unwrap_or_default();
-    let res = handle(method, request["params"].clone());
-    let response = match res {
-        Ok(value) => json!({"value":value}),
-        Err(error) => json!({"error":wire_error(&error)}),
+    let response = match handle(&request.method, request.params) {
+        Ok(value) => Response::Value(value),
+        Err(error) => Response::Error(WireError::from(&error)),
     };
     serde_json::to_writer(&mut stream, &response)?;
     stream.write_all(b"\n")?;
@@ -85,9 +100,25 @@ pub fn request(home: &Path, method: &str, params: &Value) -> Result<Value> {
         &json!({"token":endpoint["token"],"method":method,"params":params}),
     )?;
     stream.write_all(b"\n")?;
-    let result: Value = serde_json::from_reader(stream)?;
-    if let Some(error) = result.get("error") {
-        bail!("{}", error["message"].as_str().unwrap_or("host error"))
+    match serde_json::from_reader(stream)? {
+        Response::Value(value) => Ok(value),
+        Response::Error(error) => bail!("{}", error.message),
     }
-    Ok(result["value"].clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_is_a_successful_response_but_a_missing_payload_is_invalid() -> Result<()> {
+        let response = serde_json::to_value(Response::Value(Value::Null))?;
+        assert_eq!(response, json!({"value": null}));
+        assert!(matches!(
+            serde_json::from_value(response)?,
+            Response::Value(Value::Null)
+        ));
+        assert!(serde_json::from_str::<Response>("{}").is_err());
+        Ok(())
+    }
 }

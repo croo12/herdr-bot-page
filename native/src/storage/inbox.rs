@@ -219,10 +219,10 @@ impl<'db> Inbox<'db> {
         )?;
         Ok(report)
     }
-    pub fn keep_members(&self, chat: &Value) -> Result<()> {
+    pub fn keep_members(&self, room: &str, members: &[String]) -> Result<()> {
         self.0.execute(
             "DELETE FROM inbox WHERE chat=? AND bot NOT IN (SELECT value FROM json_each(?))",
-            params![need(chat, "id")?, chat["memberIds"]],
+            params![room, serde_json::to_string(members)?],
         )?;
         Ok(())
     }

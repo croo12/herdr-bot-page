@@ -13,6 +13,33 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::time::Instant;
 
+impl From<turns::ActionResult> for Value {
+    fn from(result: turns::ActionResult) -> Self {
+        match result {
+            turns::ActionResult::Passed => json!({ "passed": true }),
+            turns::ActionResult::Posted { chat_id, entry_id } => {
+                json!({ "chatId": chat_id, "entryId": entry_id })
+            }
+        }
+    }
+}
+
+fn optional_text<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str>> {
+    match &params[key] {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        _ => bail!("invalid_args: expected string {key}"),
+    }
+}
+
+fn field<T: serde::de::DeserializeOwned>(params: &Value, key: &str) -> Result<Option<T>> {
+    params
+        .get(key)
+        .map(T::deserialize)
+        .transpose()
+        .with_context(|| format!("invalid_args: invalid {key}"))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Source {
     Desktop,
@@ -49,8 +76,24 @@ impl Controller<'_> {
         result
     }
 
+    fn action_input(params: &Value) -> Result<turns::ActionInput<'_>> {
+        let reply_to = optional_text(params, "replyTo")?;
+        anyhow::ensure!(
+            reply_to.is_none_or(|text| !text.trim().is_empty()),
+            "invalid_args: missing replyTo"
+        );
+        Ok(turns::ActionInput {
+            pane: need(params, "paneId")?,
+            chat_id: need(params, "chatId")?,
+            text: params["text"].as_str(),
+            reply_to,
+        })
+    }
+
     fn agent_action(&self, action: AgentAction, params: &Value) -> Result<Value> {
-        turns::agent_action(self.store, self.sessions, self.wake_bot, action, params)
+        let input = Self::action_input(params)?;
+        let result = turns::agent_action(self.store, self.sessions, self.wake_bot, action, &input)?;
+        Ok(result.into())
     }
 
     fn bot_profile_response(&self, bot_id: &BotId) -> Result<Value> {
@@ -76,8 +119,16 @@ impl Controller<'_> {
             "identity.get" => Ok(json!({"userName":self.user})),
             "host.status" => (self.host_status)(),
             "directory.list" => paths::directory(string_field(&params, "path")),
-            "settings.get" => settings::get_settings(self.store),
-            "settings.update" => settings::update_settings(self.store, &params),
+            "settings.get" => Ok(json!(settings::get_settings(self.store)?)),
+            "settings.update" => {
+                let update = crate::domain::settings::SettingsUpdate {
+                    default_working_folder: field(&params, "defaultWorkingFolder")?,
+                    default_provider: field(&params, "defaultProvider")?,
+                    default_permission_mode: field(&params, "defaultPermissionMode")?,
+                    terminal: field(&params, "terminal")?,
+                };
+                Ok(json!(settings::update_settings(self.store, update)?))
+            }
             "bot.defaults" => {
                 let defaults = bots::load_defaults(self.store)?;
                 Ok(json!({
@@ -113,40 +164,162 @@ impl Controller<'_> {
                 }
                 Ok(json!(repos.inbox.list(id)?))
             }),
-            "chat.list" | "chat.search" => {
-                chats::find_chats(self.store, string_field(&params, "query"))
-            }
-            "chat.updateProfile" => chats::update_profile(
+            "chat.list" | "chat.search" => Ok(json!(chats::find_chats(
+                self.store,
+                string_field(&params, "query")
+            )?)),
+            "chat.updateProfile" => Ok(json!(chats::update_profile(
                 self.store,
                 chats::ProfileTarget::Chat(need(&params, "chatId")?),
                 profile::input(&params)?,
-            ),
-            "chat.setHidden" => chats::edit_chat(self.store, ChatEdit::Hidden, &params),
-            "chat.setNotifyOnUpdates" => {
-                chats::edit_chat(self.store, ChatEdit::Notifications, &params)
+            )?)),
+            "chat.setHidden" | "chat.setNotifyOnUpdates" | "chat.markRead" | "chat.setUnread" => {
+                let boolean = |key: &str| {
+                    params[key]
+                        .as_bool()
+                        .ok_or_else(|| anyhow::anyhow!("invalid_args: expected boolean {key}"))
+                };
+                let edit = match method {
+                    "chat.setHidden" => ChatEdit::Hidden(boolean("isHidden")?),
+                    "chat.setNotifyOnUpdates" => ChatEdit::Notifications(boolean("isEnabled")?),
+                    "chat.markRead" => ChatEdit::Read(
+                        params["throughSeq"]
+                            .as_i64()
+                            .context("invalid_args: invalid sequence")?,
+                    ),
+                    _ => ChatEdit::Unread(boolean("isUnread")?),
+                };
+                let chat = chats::edit_chat(self.store, need(&params, "chatId")?, edit)?;
+                if matches!(edit, ChatEdit::Read(_)) {
+                    Ok(json!({"lastReadSeq":chat.last_read()}))
+                } else {
+                    Ok(json!(chat))
+                }
             }
-            "chat.markRead" => chats::edit_chat(self.store, ChatEdit::Read, &params),
-            "chat.setUnread" => chats::edit_chat(self.store, ChatEdit::Unread, &params),
             "chat.delete" => crate::application::delete_chats(self.store, self.sessions, &params),
-            "room.create" => rooms::create_room(self.store, &params),
+            "room.create" => {
+                let draft = serde_json::from_value(params)
+                    .context("invalid_args: invalid room creation request")?;
+                let chat = rooms::create_room(self.store, &draft)?;
+                Ok(json!({ "chat": chat }))
+            }
             "room.setMembers" => {
                 crate::application::set_members(self.store, self.sessions, &params)
             }
-            "transcript.page" => transcript::transcript_page(self.store, &params),
-            "transcript.thread" => transcript::transcript_thread(self.store, &params),
-            "message.search" => {
-                transcript::search_messages(self.store, string_field(&params, "query"))
+            "transcript.page" => {
+                let page = transcript::transcript_page(
+                    self.store,
+                    need(&params, "chatId")?,
+                    params["paneId"].as_str(),
+                    params["beforeSeq"].as_i64().unwrap_or(i64::MAX),
+                    params["limit"].as_i64().unwrap_or(200),
+                )?;
+                Ok(serde_json::to_value(page)?)
             }
-            "message.react" => transcript::react(self.store, &params),
-            "task.track" => tasks::track(self.store, &params),
-            "task.assign" => tasks::assign(self.store, &params),
-            "task.setStatus" => tasks::set_status(self.store, &params),
-            "task.list" => tasks::list(self.store, &params),
+            "transcript.thread" => {
+                let entries = transcript::transcript_thread(
+                    self.store,
+                    need(&params, "chatId")?,
+                    params["paneId"].as_str(),
+                    need(&params, "rootId")?,
+                )?;
+                Ok(json!({ "entries": entries }))
+            }
+            "message.search" => Ok(json!(transcript::search_messages(
+                self.store,
+                string_field(&params, "query")
+            )?)),
+            "message.react" => {
+                let entry = transcript::react(
+                    self.store,
+                    need(&params, "chatId")?,
+                    params["paneId"].as_str(),
+                    need(&params, "entryId")?,
+                    need(&params, "emoji")?,
+                )?;
+                Ok(json!({ "entry": entry }))
+            }
+            "task.track" => {
+                let entry = tasks::track(
+                    self.store,
+                    need(&params, "chatId")?,
+                    need(&params, "entryId")?,
+                    optional_text(&params, "assigneeId")?,
+                    need(&params, "criteria")?,
+                )?;
+                Ok(serde_json::to_value(entry)?)
+            }
+            "task.assign" => {
+                anyhow::ensure!(
+                    params.get("assigneeId").is_some(),
+                    "invalid_args: missing assigneeId"
+                );
+                let entry = tasks::assign(
+                    self.store,
+                    need(&params, "chatId")?,
+                    need(&params, "entryId")?,
+                    optional_text(&params, "assigneeId")?,
+                    optional_text(&params, "previousAssigneeId")?,
+                    optional_text(&params, "version")?,
+                )?;
+                Ok(serde_json::to_value(entry)?)
+            }
+            "task.setStatus" => {
+                let entry = tasks::set_status(
+                    self.store,
+                    need(&params, "chatId")?,
+                    need(&params, "entryId")?,
+                    field(&params, "status")?.context("invalid_args: missing status")?,
+                    field(&params, "previousStatus")?
+                        .context("invalid_args: missing previousStatus")?,
+                )?;
+                Ok(serde_json::to_value(entry)?)
+            }
+            "task.list" => Ok(serde_json::to_value(tasks::list(
+                self.store,
+                need(&params, "chatId")?,
+            )?)?),
             "task.run" | "task.pause" => {
-                tasks::control(self.store, &params, method == "task.pause")
+                let action = if method == "task.pause" {
+                    tasks::TaskControl::Pause
+                } else {
+                    tasks::TaskControl::Run {
+                        assignee: need(&params, "assigneeId")
+                            .context("invalid_args: select the current assigned bot")?,
+                    }
+                };
+                let entry = tasks::control(
+                    self.store,
+                    need(&params, "chatId")?,
+                    need(&params, "entryId")?,
+                    optional_text(&params, "version")?,
+                    action,
+                )?;
+                Ok(serde_json::to_value(entry)?)
             }
-            "cli.taskReport" => tasks::report(self.store, &params),
-            "message.send" => transcript::send(self.store, self.user, self.wake_bot, &params),
+            "cli.taskReport" => {
+                let report = tasks::StepReport {
+                    room: need(&params, "chatId")?,
+                    entry_id: need(&params, "entryId")?,
+                    attempt: need(&params, "attemptId")?,
+                    pane: need(&params, "paneId")?,
+                    outcome: field(&params, "outcome")?.context("invalid_args: missing outcome")?,
+                    summary: need(&params, "summary")?,
+                };
+                Ok(serde_json::to_value(tasks::report(self.store, &report)?)?)
+            }
+            "message.send" => {
+                let message = transcript::SendMessage {
+                    chat_id: need(&params, "chatId")?,
+                    text: string_field(&params, "text"),
+                    paths: crate::domain::strings(&params["attachmentPaths"]),
+                    nonce: params["clientNonce"].as_str(),
+                    reply_to: params["replyTo"].as_str(),
+                    rich_text: params["richText"].as_str(),
+                };
+                let entry_id = transcript::send(self.store, self.user, self.wake_bot, &message)?;
+                Ok(json!({ "entryId": entry_id }))
+            }
             "bot.listModels" => match herdr::models(need(&params, "provider")?) {
                 Ok(catalog) => Ok(serde_json::to_value(catalog)?),
                 Err(error) => Ok(json!({
@@ -193,31 +366,74 @@ impl Controller<'_> {
                 self.store,
                 self.sessions,
                 &BotId::from(need(&params, "botId")?),
-            ),
-            "prompt.answer" => prompts::answer(self.store, self.sessions, self.user, &params),
-            "cli.say" => crate::application::post_reply(
-                self.store,
-                self.sessions,
-                self.user,
-                self.wake_bot,
-                &params,
-            ),
+            )
+            .map(|agent| agent.into_response()),
+            "prompt.answer" => {
+                use crate::domain::prompt::{AnswerPrompt, PromptAction};
+                let action = match need(&params, "action")? {
+                    "option" => PromptAction::Option(need(&params, "key")?),
+                    "cancel" => PromptAction::Cancel,
+                    "next" => PromptAction::Next,
+                    "text" => PromptAction::Text(need(&params, "text")?),
+                    _ => bail!("invalid_answer: unsupported action"),
+                };
+                let request = AnswerPrompt {
+                    bot_id: need(&params, "botId")?,
+                    signature: need(&params, "signature")?,
+                    action,
+                };
+                let chat = prompts::answer(self.store, self.sessions, self.user, request)?;
+                Ok(json!({ "chat": chat }))
+            }
+            "cli.say" => {
+                use crate::application::PostedReply;
+                let reply = crate::application::post_reply(
+                    self.store,
+                    self.sessions,
+                    self.user,
+                    self.wake_bot,
+                    &Self::action_input(&params)?,
+                    field(&params, "decision")?.flatten(),
+                )?;
+                Ok(match reply {
+                    PostedReply::Message(action) => action.into(),
+                    PostedReply::Review { decision } => json!({ "decision": decision }),
+                })
+            }
             "cli.pass" => self.agent_action(AgentAction::Pass, &params),
             "cli.message" => self.agent_action(AgentAction::Delegate, &params),
             "cli.dm" => self.agent_action(AgentAction::Direct, &params),
-            "cli.whoami" | "cli.profile" => chats::profile_for_pane(self.store, &params),
-            "cli.profileUpdate" => chats::update_profile(
+            "cli.whoami" | "cli.profile" => Ok(json!(chats::profile_for_pane(
+                self.store,
+                need(&params, "paneId")?
+            )?)),
+            "cli.profileUpdate" => Ok(json!(chats::update_profile(
                 self.store,
                 chats::ProfileTarget::Pane(need(&params, "paneId")?),
                 profile::input(&params)?,
-            ),
+            )?)),
             _ => bail!("unknown_method: {method}"),
         }
     }
 }
 pub fn wire_error(error: &anyhow::Error) -> Value {
-    let message = format!("{error:#}");
-    json!({"code":error_code(&message),"message":message})
+    json!(WireError::from(error))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WireError {
+    code: String,
+    message: String,
+}
+
+impl From<&anyhow::Error> for WireError {
+    fn from(error: &anyhow::Error) -> Self {
+        let message = format!("{error:#}");
+        Self {
+            code: error_code(&message).to_owned(),
+            message,
+        }
+    }
 }
 
 fn error_code(message: &str) -> &str {

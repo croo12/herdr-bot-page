@@ -1,16 +1,22 @@
 use super::screen::{parse_screen, select_menu_option};
 use crate::{
-    domain::{bot::BotId, need, permission_reply, string_field, DelegationUpdate},
+    domain::{
+        bot::BotId,
+        prompt::{
+            AnswerPrompt, Navigation, PendingPrompt, PermissionReview, PromptAction, PromptAnswer,
+            PromptKind,
+        },
+        DelegationUpdate,
+    },
     infrastructure::{
         herdr::{Herdr, HerdrAgent},
         AgentSessions,
     },
-    storage::{RegisteredBot, Store},
+    storage::{ChatSnapshot, EntrySnapshot, RegisteredBot, Store},
 };
 use anyhow::{anyhow, bail, Result};
-use serde_json::{json, Value};
 use std::{thread, time::Duration};
-fn read_prompt(herdr: &Herdr, pane: &str, provider: &str) -> Result<Value> {
+fn read_prompt(herdr: &Herdr, pane: &str, provider: &str) -> Result<PendingPrompt> {
     Ok(parse_screen(
         &herdr.text(
             &[
@@ -47,9 +53,9 @@ pub(crate) fn refresh_status(
                 session.required_pane()?,
                 bot.provider.name(),
             )
-            .unwrap_or(Value::Null)
+            .ok()
         } else {
-            Value::Null
+            None
         };
         let active_turn = sessions
             .active
@@ -65,40 +71,63 @@ pub(crate) fn refresh_status(
             }
             let pending = repos.prompts.pending(id)?;
             // Herdr can display an already answered menu for one more refresh.
-            if pending.is_none() && !prompt.is_null() && session.pending_prompt["signature"] == prompt["signature"] {
-                return Ok(());
+            if pending.is_none() {
+                if let (Some(current), Some(previous)) = (&prompt, &session.pending_prompt) {
+                    if current.signature == previous.signature {
+                        return Ok(());
+                    }
+                }
             }
-            let target = active_chat.map(str::to_owned).or_else(|| pending.as_ref().map(|(chat, _)| chat.clone()));
+            let origin = active_chat
+                .map(str::to_owned)
+                .or_else(|| pending.as_ref().map(|(chat, _)| chat.clone()));
             let mut same_prompt = false;
             if let Some((previous_chat, mut entry)) = pending {
-                same_prompt = !prompt.is_null() && (entry["prompt"]["signature"] == prompt["signature"] || entry["prompt"]["kind"] == "unknown");
-                if same_prompt { entry["prompt"] = prompt.clone(); } else { entry["status"] = "resolved".into(); }
-                repos.update_entry(&previous_chat, &entry, events)?;
+                if let Some(current) = prompt
+                    .as_ref()
+                    .filter(|current| entry.matches_prompt(current))
+                {
+                    entry.set_prompt(current);
+                    same_prompt = true;
+                } else {
+                    entry.resolve_prompt();
+                }
+                repos.update(&previous_chat, &entry, events)?;
                 if let Some(link) = delegation {
                     let update = if same_prompt {
-                        DelegationUpdate::Waiting { chat_id: previous_chat, prompt_id: need(&entry, "id")?.into() }
+                        DelegationUpdate::Waiting {
+                            chat_id: previous_chat,
+                            prompt_id: entry.id()?.to_owned(),
+                        }
                     } else {
                         DelegationUpdate::Running { last_error: None }
                     };
                     repos.set_delegation_state(link, update, events)?;
                 }
             }
-            if !same_prompt && !prompt.is_null() {
+            if let Some(prompt) = prompt.as_ref().filter(|_| !same_prompt) {
                 // A human must also be able to answer when the active turn is in a bot-only DM.
-                let origin=target;
-                let target=match origin.as_deref() {
-                    Some(chat) if crate::domain::visible_to(&repos.chats.get(chat)?,None)=>chat.to_owned(),
-                    _=>need(&repos.chats.open_direct(id,None,events)?,"id")?.to_owned(),
+                let target = match origin.as_deref() {
+                    Some(chat) if repos.chats.snapshot(chat)?.visible_to(None) => chat.to_owned(),
+                    _ => repos.chats.open_user_direct_id(&bot.id, events)?,
                 };
-                let mut entry = json!({"kind": "prompt", "prompt": prompt, "status": "pending", "originChatId":origin, "author": {"id": id, "name": bot.name}});
-                if let Some(link) = delegation { entry["delegationId"] = json!(link.entry_id); }
-                let entry = repos.append_entry(&target, entry, events)?;
+                let entry = EntrySnapshot::pending_prompt(
+                    id,
+                    &bot.name,
+                    prompt,
+                    origin.as_deref(),
+                    delegation.map(|link| link.entry_id.as_str()),
+                );
+                let entry = repos.append(&target, entry, events)?;
                 if let Some(link) = delegation {
-                    let update = DelegationUpdate::Waiting { chat_id: target, prompt_id: need(&entry, "id")?.into() };
+                    let update = DelegationUpdate::Waiting {
+                        chat_id: target,
+                        prompt_id: entry.id()?.to_owned(),
+                    };
                     repos.set_delegation_state(link, update, events)?;
                 }
             }
-            repos.update_bot_status(&bot.id, status, prompt, events)
+            repos.update_bot_status(&bot.id, status, prompt.as_ref(), events)
         })?;
     }
     Ok(())
@@ -107,19 +136,20 @@ pub(crate) fn answer(
     store: &Store,
     sessions: &AgentSessions,
     user: &str,
-    params: &Value,
-) -> Result<Value> {
+    request: AnswerPrompt<'_>,
+) -> Result<ChatSnapshot> {
     let _guard = sessions.roster.lock().unwrap();
-    answer_locked(store, sessions, user, params, None)
+    answer_locked(store, sessions, user, request, None)
 }
+
 pub(crate) fn answer_locked(
     store: &Store,
     sessions: &AgentSessions,
     user: &str,
-    params: &Value,
-    review: Option<&Value>,
-) -> Result<Value> {
-    let id = need(params, "botId")?;
+    request: AnswerPrompt<'_>,
+    review: Option<&PermissionReview>,
+) -> Result<ChatSnapshot> {
+    let id = request.bot_id;
     let registered = store.tx(|repos, _| repos.bots.registration(&BotId::from(id)))?;
     let pane = registered.session.required_pane()?;
     let live = sessions.herdr.get_agent(pane)?;
@@ -128,100 +158,46 @@ pub(crate) fn answer_locked(
     }
     let provider = registered.bot.provider.name();
     let prompt = read_prompt(&sessions.herdr, pane, provider)?;
-    if prompt["signature"] != params["signature"] {
+    if request.signature != prompt.signature {
         bail!("prompt_changed: form changed")
     }
-    let pending = store.tx(|repos, _| {
-        Ok(repos
-            .prompts
-            .matching(id, need(params, "signature")?)?
-            .is_some())
-    })?;
+    let pending =
+        store.tx(|repos, _| Ok(repos.prompts.matching(id, request.signature)?.is_some()))?;
     if !pending {
         bail!("prompt_changed: request already answered")
     }
-    let press = |key: &str| sessions.herdr.run(&["agent", "send-keys", pane, key]);
-    let answer = match need(params, "action")? {
-        "option" => {
-            let key = need(params, "key")?;
-            let option = prompt["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|option| option["key"] == key)
-                .ok_or_else(|| anyhow!("invalid_answer: unknown option"))?;
-            if prompt["navigation"] == "cursor" {
-                select_menu_option(
-                    &prompt,
-                    key,
-                    || read_prompt(&sessions.herdr, pane, provider),
-                    |key| press(key).map(|_| ()),
-                )?;
-            } else {
-                press(key)?;
-            }
-            json!({"kind":"option","key":key,"label":option["label"]})
-        }
-        "cancel" => {
-            press("esc")?;
-            json!({"kind":"cancelled"})
-        }
-        "next" if prompt["multiSelect"] == true => {
-            press("tab")?;
-            Value::Null
-        }
-        "text" if prompt["freeTextKey"].is_string() => {
-            let text = need(params, "text")?.lines().collect::<Vec<_>>().join(" ");
-            if prompt["navigation"] != "text" {
-                press(string_field(&prompt, "freeTextKey"))?;
-                thread::sleep(Duration::from_millis(500));
-            }
-            sessions.herdr.run(&["pane", "send-text", pane, &text])?;
-            thread::sleep(Duration::from_millis(500));
-            press("enter")?;
-            json!({"kind":"text","text":text})
-        }
-        _ => bail!("invalid_answer: unsupported action"),
-    };
-    let label = string_field(&answer, "label").to_ascii_lowercase();
-    let declined = prompt["kind"] == "permission"
-        && (answer["kind"] == "cancelled"
-            || (answer["kind"] == "option"
-                && (matches!(label.as_str(), "no" | "no (esc)") || label.starts_with("no, "))));
+
+    let answer = apply_action(&sessions.herdr, pane, provider, &prompt, request.action)?;
+    let completed = answer.as_ref().filter(|_| !prompt.multi_select);
     let delegation = sessions
         .active
         .lock()
         .unwrap()
         .get(id)
         .and_then(|turn| turn.context.delegation.clone());
-    let (response, answered_chat) = store.tx(|repos, events| {
+    let (profile, answered_chat) = store.tx(|repos, events| {
         let mut answered_chat = None;
-        if !answer.is_null() && prompt["multiSelect"] != true {
-            if let Some((target, mut entry)) =
-                repos.prompts.matching(id, need(params, "signature")?)?
-            {
-                if let Some(review) = review {
-                    entry["permissionReview"] = review.clone();
-                } else if entry["permissionReview"]["decision"] == "pending" {
-                    entry.as_object_mut().unwrap().remove("permissionReview");
-                }
-                entry["answer"] = answer;
-                entry["status"] = "answered".into();
-                repos.update_entry(&target, &entry, events)?;
-                if let Some(review) = review {
-                    repos.append_entry(&target, permission_reply(&entry, review), events)?;
-                } else {
-                    let text = match entry["answer"]["kind"].as_str() {
-                        Some("option") => string_field(&entry["answer"], "label"),
-                        Some("text") => string_field(&entry["answer"], "text"),
-                        _ => "Esc",
-                    };
-                    let reply = json!({
-                        "kind": "message", "role": "user", "author": {"id": "user", "name": user},
-                        "content": text, "replyTo": entry["id"], "isStreaming": false
-                    });
-                    repos.append_entry(&target, reply, events)?;
-                }
+        if let Some(answer) = completed {
+            if let Some((target, mut entry)) = repos.prompts.matching(id, request.signature)? {
+                let reply = match review {
+                    Some(review) => {
+                        entry.set_review(review);
+                        entry.review_reply(review)
+                    }
+                    None => {
+                        entry.clear_pending_review();
+                        EntrySnapshot::user_message(
+                            user,
+                            answer.reply_text(),
+                            None,
+                            Some(entry.id()?),
+                            None,
+                        )
+                    }
+                };
+                entry.answer_prompt(answer);
+                repos.update(&target, &entry, events)?;
+                repos.append(&target, reply, events)?;
                 if let Some(link) = &delegation {
                     repos.set_delegation_state(
                         link,
@@ -229,23 +205,72 @@ pub(crate) fn answer_locked(
                         events,
                     )?;
                 }
-                answered_chat = Some(entry["originChatId"].as_str().unwrap_or(&target).to_owned());
+                answered_chat = Some(entry.origin_chat_id().unwrap_or(&target).to_owned());
             }
         }
-        Ok((json!({"chat": repos.chats.get(id)?}), answered_chat))
+        Ok((repos.chats.snapshot(id)?, answered_chat))
     })?;
-    if let Some(chat) = answered_chat {
-        let mut active = sessions.active.lock().unwrap();
-        if let Some(turn) = active.get_mut(id).filter(|turn| turn.chat == chat) {
-            let reason = declined.then(|| {
-                review
-                    .and_then(|review| review["reason"].as_str())
-                    .unwrap_or("The user declined the request.")
-            });
-            if let Some(reason) = reason {
+    if prompt.kind == PromptKind::Permission
+        && completed.is_some_and(PromptAnswer::declines_permission)
+    {
+        if let Some(chat) = answered_chat {
+            let mut active = sessions.active.lock().unwrap();
+            if let Some(turn) = active.get_mut(id).filter(|turn| turn.chat == chat) {
+                let reason = review.map_or("The user declined the request.", |review| {
+                    review.reason.as_str()
+                });
                 turn.denial_reason = Some(reason.to_owned());
             }
         }
     }
-    Ok(response)
+    Ok(profile)
+}
+
+fn apply_action<'a>(
+    herdr: &Herdr,
+    pane: &str,
+    provider: &str,
+    prompt: &'a PendingPrompt,
+    action: PromptAction<'_>,
+) -> Result<Option<PromptAnswer<'a>>> {
+    let press = |key: &str| herdr.send_key(pane, key);
+    match action {
+        PromptAction::Option(key) => {
+            let option = prompt
+                .options
+                .iter()
+                .find(|option| option.key == key)
+                .ok_or_else(|| anyhow!("invalid_answer: unknown option"))?;
+            if prompt.navigation == Some(Navigation::Cursor) {
+                select_menu_option(prompt, key, || read_prompt(herdr, pane, provider), press)?;
+            } else {
+                press(key)?;
+            }
+            Ok(Some(PromptAnswer::Option(option)))
+        }
+        PromptAction::Cancel => {
+            press("esc")?;
+            Ok(Some(PromptAnswer::Cancelled))
+        }
+        PromptAction::Next if prompt.multi_select => {
+            press("tab")?;
+            Ok(None)
+        }
+        PromptAction::Text(input) => {
+            let key = prompt
+                .free_text_key
+                .as_deref()
+                .ok_or_else(|| anyhow!("invalid_answer: unsupported action"))?;
+            let text = input.lines().collect::<Vec<_>>().join(" ");
+            if prompt.navigation != Some(Navigation::Text) {
+                press(key)?;
+                thread::sleep(Duration::from_millis(500));
+            }
+            herdr.send_text(pane, &text)?;
+            thread::sleep(Duration::from_millis(500));
+            press("enter")?;
+            Ok(Some(PromptAnswer::Text(text)))
+        }
+        PromptAction::Next => bail!("invalid_answer: unsupported action"),
+    }
 }

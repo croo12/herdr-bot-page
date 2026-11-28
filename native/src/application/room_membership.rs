@@ -1,8 +1,8 @@
 use crate::{
-    domain::{bot::BotId, strings, Events},
+    domain::{bot::BotId, strings},
     infrastructure::AgentSessions,
     modules::{reviews, rooms, tasks},
-    storage::{Repositories, Store},
+    storage::{Events, Repositories, Store},
 };
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
@@ -62,13 +62,18 @@ pub(crate) fn delete_chats(
                         continue;
                     }
                     members.retain(|member| member != &id);
+                    release_removed_members(
+                        repos,
+                        events,
+                        crate::domain::need(&room, "id")?,
+                        &members,
+                    )?;
                     room["memberIds"] = json!(members);
-                    release_removed_members(repos, events, &room)?;
                     repos.chats.save(&room)?;
                 }
             }
             repos.chats.delete(&id)?;
-            events.push(("chat.listChanged", json!(repos.chats.visible_list()?)));
+            repos.chats.notify_list_changed(events)?;
             Ok(())
         })?;
         deleted.push(id);
@@ -83,18 +88,26 @@ pub(crate) fn set_members(
 ) -> Result<Value> {
     let _guard = sessions.roster.lock().unwrap();
     store.tx(|repos, events| {
-        if let Some(existing) = repos.chats.for_request(params)? {
+        if let Some(existing) = repos.chats.room_for_request(params["requestId"].as_str())? {
             return Ok(json!({"chat":existing}));
         }
-        let room = rooms::room_with_members(repos, params)?;
-        release_removed_members(repos, events, &room)?;
-        repos.chats.save_changed(&room, events)?;
-        Ok(room)
+        let members: Vec<String> = serde::Deserialize::deserialize(&params["memberIds"])
+            .map_err(|_| anyhow::anyhow!("invalid_args: expected member IDs"))?;
+        let snapshot =
+            rooms::room_with_members(repos, crate::domain::need(params, "roomId")?, &members)?;
+        release_removed_members(repos, events, snapshot.id()?, &members)?;
+        repos.chats.save_snapshot(&snapshot, events)?;
+        Ok(serde_json::to_value(snapshot)?)
     })
 }
 
-fn release_removed_members(repos: &Repositories, events: &mut Events, room: &Value) -> Result<()> {
-    repos.inbox.keep_members(room)?;
-    reviews::revoke_removed_members(repos, events, room)?;
-    tasks::release_removed_members(repos, events, room)
+fn release_removed_members(
+    repos: &Repositories,
+    events: &mut Events,
+    room_id: &str,
+    members: &[String],
+) -> Result<()> {
+    repos.inbox.keep_members(room_id, members)?;
+    reviews::revoke_removed_members(repos, events, room_id, members)?;
+    tasks::release_removed_members(repos, events, room_id, members)
 }

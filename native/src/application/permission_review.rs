@@ -1,51 +1,69 @@
 use crate::{
-    domain::need,
+    domain::prompt::{AnswerPrompt, PromptAction, ReviewDecision},
     infrastructure::AgentSessions,
     modules::{prompts, reviews, turns},
     storage::Store,
 };
-use anyhow::{bail, Result};
-use serde_json::{json, Value};
+use anyhow::{bail, Context, Result};
+
+pub(crate) enum PostedReply {
+    Message(turns::ActionResult),
+    Review { decision: ReviewDecision },
+}
 
 pub(crate) fn post_reply(
     store: &Store,
     sessions: &AgentSessions,
     user: &str,
     wake_bot: &dyn Fn(&str),
-    params: &Value,
-) -> Result<Value> {
-    let has_decision = !params["decision"].is_null();
-    if params["replyTo"].is_null() {
-        if has_decision {
-            bail!("invalid_args: reply to a permission request");
+    input: &turns::ActionInput<'_>,
+    decision: Option<ReviewDecision>,
+) -> Result<PostedReply> {
+    if let Some(ticket) = input.reply_to {
+        if reviews::has_ticket(store, ticket)? || decision.is_some() {
+            let reason = input
+                .text
+                .filter(|text| !text.trim().is_empty())
+                .context("invalid_args: missing text")?;
+            let reply = reviews::ReviewReply {
+                pane: input.pane,
+                room: input.chat_id,
+                ticket,
+                reason,
+                decision: decision.unwrap_or(ReviewDecision::Human),
+            };
+            return apply_review(store, sessions, user, &reply);
         }
-    } else {
-        let ticket = need(params, "replyTo")?;
-        if reviews::has_ticket(store, ticket)? || has_decision {
-            return apply_review(store, sessions, user, params);
-        }
+    } else if decision.is_some() {
+        bail!("invalid_args: reply to a permission request");
     }
-    turns::agent_action(store, sessions, wake_bot, turns::AgentAction::Say, params)
+    turns::agent_action(store, sessions, wake_bot, turns::AgentAction::Say, input)
+        .map(PostedReply::Message)
 }
 
 fn apply_review(
     store: &Store,
     sessions: &AgentSessions,
     user: &str,
-    params: &Value,
-) -> Result<Value> {
+    reply: &reviews::ReviewReply<'_>,
+) -> Result<PostedReply> {
     // Keep the reviewer, room membership and pending prompt stable through the answer.
     let _guard = sessions.roster.lock().unwrap();
-    let decision = params["decision"].as_str().unwrap_or("human");
-    if let Some(permission) = reviews::resolve_reply(store, &sessions.herdr, params, decision)? {
-        let answer = json!({
-            "botId": permission.bot_id, "signature": permission.signature,
-            "action": if decision == "approve" { "option" } else { "cancel" },
-            "key": permission.once_key,
-        });
-        prompts::answer_locked(store, sessions, user, &answer, Some(&permission.audit))?;
+    let decision = reply.decision;
+    if let Some(permission) = reviews::resolve_reply(store, &sessions.herdr, reply)? {
+        let action = if decision == ReviewDecision::Approve {
+            PromptAction::Option(&permission.once_key)
+        } else {
+            PromptAction::Cancel
+        };
+        let answer = AnswerPrompt {
+            bot_id: &permission.bot_id,
+            signature: &permission.signature,
+            action,
+        };
+        prompts::answer_locked(store, sessions, user, answer, Some(&permission.audit))?;
     }
-    Ok(json!({"decision":decision}))
+    Ok(PostedReply::Review { decision })
 }
 
 pub(crate) fn refresh_prompts(store: &Store, sessions: &AgentSessions) -> Result<()> {
