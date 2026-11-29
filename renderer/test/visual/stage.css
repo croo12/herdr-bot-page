@@ -1,0 +1,8 @@
+[data-testid="scene"] {
+  width: min(720px, 100vw);
+  min-height: 48px;
+  margin: 32px auto 0;
+  padding: 16px;
+  flex: none;
+  background: var(--hb-bg-app);
+}

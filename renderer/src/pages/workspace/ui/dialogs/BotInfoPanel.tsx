@@ -140,7 +140,7 @@ export function BotInfoPanel({ botId, standalone }: BotInfoPanelProps) {
         )}
       </div>
 
-      <BotOnboardingBanner chatId={botId} />
+      <BotOnboardingBanner botId={botId} />
 
       <div className={styles["hb-panel-body"]}>
         <Button

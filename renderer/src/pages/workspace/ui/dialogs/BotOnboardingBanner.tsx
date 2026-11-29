@@ -7,19 +7,12 @@ import { toAppApiError } from "#shared/api/index.tsx";
 import styles from "./BotOnboardingBanner.module.css";
 
 export interface BotOnboardingBannerProps {
-  readonly chatId: string;
+  readonly botId: string;
 }
 
-/**
- * The bot setup/onboarding banner: "setup in progress / failed with retry", keyed off
- * `ChatSummary.bot.onboarding.stage` (`provisioning -> briefing -> greeting -> ready`,
- * or `failed` with a retryable `herdrBot.retryBotSetup`/`bot.retrySetup`). Renders nothing once a bot
- * reaches `ready` or has no onboarding block at all (a bot created by hand, not via quick-create).
- * Mounted unconditionally above the header for the active chat (see `pages/workspace/ui/WorkspaceLayout.tsx`) so it needs
- * no wiring from the conversation feature.
- */
-export function BotOnboardingBanner({ chatId }: BotOnboardingBannerProps) {
-  const chat = useChat(chatId);
+/** Shows the DM peer's setup progress and lets the user retry a failed setup. */
+export function BotOnboardingBanner({ botId }: BotOnboardingBannerProps) {
+  const chat = useChat(botId);
   const { client } = useStoreContext();
   const { t } = useT();
   const [retrying, setRetrying] = useState(false);
@@ -32,7 +25,7 @@ export function BotOnboardingBanner({ chatId }: BotOnboardingBannerProps) {
     setRetrying(true);
     setRetryError(null);
     try {
-      await client.call("bot.retrySetup", { botId: chatId });
+      await client.call("bot.retrySetup", { botId });
     } catch (err) {
       setRetryError(toAppApiError(err).message);
     } finally {

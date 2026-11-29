@@ -108,6 +108,7 @@ export function MessageBubble({
             {replyToId != null && (
               <button
                 type="button"
+                className="max-w-full"
                 title={t("conversation.original")}
                 onClick={() => requestJumpToMessage(chat.id, replyToId)}
               >

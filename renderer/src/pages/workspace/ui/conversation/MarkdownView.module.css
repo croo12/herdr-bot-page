@@ -71,6 +71,9 @@
 }
 
 .hb-markdown-codeblock-copy {
+  --hb-text-primary: var(--hb-code-block-text);
+  --hb-text-secondary: color-mix(in srgb, var(--hb-code-block-text) 80%, var(--hb-code-block-bg));
+  --hb-overlay-neutral-hover: color-mix(in srgb, var(--hb-code-block-text) 16%, var(--hb-code-block-bg));
   display: flex;
   align-items:center;
   padding: 2px 6px;

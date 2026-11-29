@@ -24,6 +24,16 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npx playwright install chromium --only-shell
+      - name: Compare renderer screenshots
+        id: visual
+        run: npm run test:visual
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.visual.outcome == 'failure'
+        with:
+          name: renderer-visual-differences
+          path: .build/visual-results/
+          include-hidden-files: true
       - run: npm run build
       - run: cargo clippy --locked --all-targets --manifest-path native/Cargo.toml -- -D warnings
       - run: cargo clippy --locked --all-targets --release --manifest-path desktop/Cargo.toml -- -D warnings

@@ -58,6 +58,10 @@ npm run build          # Windows 설치 파일 생성
 
 Windows x64 설치 파일은 `desktop/target/release/bundle/nsis/`에 생성됩니다.
 
+## 화면 스크린샷 검사
+
+Windows에서 `npx playwright install chromium --only-shell`을 한 번 실행한 뒤 `npm run test:visual`로 라이트·다크 테마를 비교합니다. 각 컴포넌트의 기준 이미지, 특정 테스트 실행법과 차이 이미지 위치는 [스크린샷 테스트 목록](renderer/test/visual/README.md)에 있습니다.
+
 ## 화면 코드 구조
 
 렌더러의 TypeScript 소스, 테스트, Vite 설정은 모두 `.tsx`로 작성합니다. `npm test --workspace renderer`로 확장자 규칙과 렌더러 테스트를 확인할 수 있습니다.
