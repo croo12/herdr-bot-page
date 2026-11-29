@@ -25,6 +25,8 @@ export function NewBotForm() {
   const [state, setState] = useState<BotFormState | null>(null);
   const [cwdCheck, setCwdCheck] = useState<DirectoryCheck | null>(null);
   const [allowHomeCwd, setAllowHomeCwd] = useState(false);
+  const [template, setTemplate] = useState("");
+  const [isolatedWorktree, setIsolatedWorktree] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,6 +74,7 @@ export function NewBotForm() {
         reasoningEffort:
           adopting || state.reasoningEffort == null ? undefined : state.reasoningEffort,
         allowHomeCwd,
+        isolatedWorktree: !adopting && isolatedWorktree,
       });
       setActiveChatId(chat.id);
       dialogHost.close();
@@ -86,6 +89,21 @@ export function NewBotForm() {
 
   return (
     <div className={styles["hb-form"]}>
+      <Select
+        label={t("bot.template")}
+        value={template}
+        options={["", "reviewer", "tester", "release"].map((value) => ({
+          value,
+          label: t("bot." + (value || "blank")),
+        }))}
+        onChange={(value) => {
+          setTemplate(value);
+          patch({
+            name: value ? t("bot." + value) : "",
+            persona: value ? t("bot." + value + ".prompt") : "",
+          });
+        }}
+      />
       <TextField
         label={t("dialogs.new.name")}
         placeholder={t("dialogs.new.namePlaceholder")}
@@ -121,6 +139,17 @@ export function NewBotForm() {
         />
       )}
 
+      {!adopting && (
+        <label>
+          <input
+            type="checkbox"
+            checked={isolatedWorktree}
+            onChange={(event) => setIsolatedWorktree(event.target.checked)}
+          />{" "}
+          {t("worktree.new")}
+          <small className="block">{t("worktree.help")}</small>
+        </label>
+      )}
       {validation.needsHomeConfirmation && (
         <div className={styles["hb-home-confirm"]}>
           <div className={styles["hb-home-confirm-text"]}>{t("dialogs.new.homeConfirmBody")}</div>

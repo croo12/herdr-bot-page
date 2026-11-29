@@ -27,6 +27,15 @@ impl<'db> Transcript<'db> {
         entries.reverse();
         Ok(entries)
     }
+    pub(crate) fn sent_prompts(&self, chat: &str, before: i64) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare(
+            "SELECT e.seq, e.data->>'$.content' FROM entries e JOIN user_channels c ON c.id=e.chat
+             WHERE e.chat=? AND e.seq<? AND e.data->>'$.kind'='message' AND e.data->>'$.scheduledFor' IS NULL AND length(trim(e.data->>'$.content'))>0
+             ORDER BY e.seq DESC LIMIT 50",
+        )?;
+        let rows = query.query_map(params![chat, before], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
     pub(crate) fn latest_seq(&self, chat: &str) -> Result<i64> {
         Ok(self.db.query_row(
             "SELECT coalesce(max(seq),0) FROM entries WHERE chat=?",

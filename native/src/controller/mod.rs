@@ -1,3 +1,4 @@
+mod automations;
 mod create_bot;
 mod create_room;
 mod events;
@@ -134,6 +135,32 @@ impl Controller<'_> {
             )
         {
             bail!("invalid_args: this action requires the desktop app");
+        }
+        if method.starts_with("automation.")
+            || method == "bot.workspaceChanges"
+            || method == "chat.sentPrompts"
+        {
+            anyhow::ensure!(
+                matches!(source, Source::Desktop),
+                "invalid_args: this action requires the desktop app"
+            );
+            if method == "bot.workspaceChanges" {
+                let bot_id = BotId::from(need(&params, "botId")?);
+                let directory = self
+                    .store
+                    .tx(|repos, _| Ok(repos.bots.get(&bot_id)?.working_directory))?
+                    .context("bot has no workspace")?;
+                return Ok(crate::infrastructure::git::changes(&directory)?.into());
+            }
+            if method == "chat.sentPrompts" {
+                return self.store.tx(|repos, _| {
+                    Ok(json!(repos.transcript.sent_prompts(
+                        need(&params, "chatId")?,
+                        params["beforeSeq"].as_i64().unwrap_or(i64::MAX)
+                    )?))
+                });
+            }
+            return self.automation(method, &params);
         }
         match method {
             "prompt.pendingLocations" => self.store.tx(|repos,_| {

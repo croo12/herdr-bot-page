@@ -1,5 +1,6 @@
 /** Composer's catalog fragment. */
 export const en = {
+  "composer.imagePreview": "Preview {name}",
   "composer.templates": "Saved prompts",
   "composer.templateNew": "New prompt",
   "composer.templateEdit": "Edit",
@@ -22,6 +23,7 @@ export const en = {
 } as const;
 
 export const ko = {
+  "composer.imagePreview": "{name} 미리보기",
   "composer.templates": "저장한 프롬프트",
   "composer.templateNew": "프롬프트 만들기",
   "composer.templateEdit": "편집",

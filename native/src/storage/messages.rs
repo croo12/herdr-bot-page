@@ -5,6 +5,7 @@ use serde_json::json;
 
 #[derive(Default)]
 pub(crate) struct MessageMetadata<'a> {
+    pub scheduled_for: Option<&'a str>,
     pub reply_to: Option<&'a str>,
     pub client_nonce: Option<&'a str>,
     pub rich_text: Option<&'a str>,
@@ -29,6 +30,9 @@ impl Repositories<'_> {
                 "message": { "type": "text", "content": message.content }
             }),
         };
+        if let Some(bot) = metadata.scheduled_for {
+            record["scheduledFor"] = bot.into();
+        }
         if let Some(parent) = metadata.reply_to {
             record["replyTo"] = parent.into();
         }

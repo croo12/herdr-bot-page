@@ -51,6 +51,7 @@ pub(crate) enum BotCreationTarget {
         provider: String,
         cwd: Option<PathBuf>,
         allow_home_cwd: bool,
+        isolated_worktree: bool,
     },
     Adopt {
         pane_id: String,
@@ -91,7 +92,15 @@ pub(in crate::modules::bots) fn register_bot(
             provider,
             cwd,
             allow_home_cwd,
-        } => setup.launch_bot(store, herdr, provider, cwd, allow_home_cwd)?,
+            isolated_worktree,
+        } => setup.launch_bot(
+            store,
+            herdr,
+            provider,
+            cwd,
+            allow_home_cwd,
+            isolated_worktree,
+        )?,
     };
 
     store.tx(|repos, events| {
@@ -150,6 +159,7 @@ impl BotSetup<'_> {
         provider: String,
         cwd: Option<PathBuf>,
         allow_home_cwd: bool,
+        isolated_worktree: bool,
     ) -> Result<(Bot, BotSession)> {
         let provider = ProviderDraft {
             provider,
@@ -164,8 +174,24 @@ impl BotSetup<'_> {
         let agents = herdr.ensure_and_list_agents()?;
         let bot_id = bot.id.as_str();
         ensure_bot_id_available(store, &bot.id, agents.iter())?;
-        let agent = herdr.launch(bot_id, &directory, &bot.provider)?;
-        bot.working_directory = Some(directory);
+        let tree = isolated_worktree
+            .then(|| crate::infrastructure::git::Worktree::create(&directory, &herdr.home, bot_id))
+            .transpose()?;
+        let launch_dir = tree
+            .as_ref()
+            .map_or(directory.as_path(), |tree| tree.directory());
+        let agent = match herdr.launch(bot_id, launch_dir, &bot.provider) {
+            Ok(agent) => agent,
+            Err(error) => {
+                if let Some(tree) = &tree {
+                    tree.discard_unused(&directory).with_context(|| {
+                        format!("{error:#}; unused worktree at {}", launch_dir.display())
+                    })?;
+                }
+                return Err(error);
+            }
+        };
+        bot.working_directory = Some(launch_dir.to_owned());
         let session = BotSession {
             pane_id: agent.pane_id().map(str::to_owned),
             status: agent.status().map(str::to_owned),

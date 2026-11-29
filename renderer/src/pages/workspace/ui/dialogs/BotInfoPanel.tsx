@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { WorkspaceChanges } from "./WorkspaceChanges.tsx";
 import { ChevronLeft, ChevronsRight, ExternalLink } from "lucide-react";
 import { useChat } from "../../model/useChat.tsx";
 import { useOpenDirect } from "../../model/useOpenDirect.tsx";
@@ -187,6 +188,7 @@ export function BotInfoPanel({ botId, standalone }: BotInfoPanelProps) {
           </div>
         )}
 
+        <WorkspaceChanges botId={botId} />
         <Button variant="ghost" onClick={() => client.call("bot.focus", { botId })}>
           <ExternalLink size={14} /> {t("dialogs.botInfo.openInHerdr")}
         </Button>

@@ -1,6 +1,7 @@
 /** Shared renderer imports for the native app API. */
 export type {
   AdoptableAgent,
+  Automation,
   AppApiErrorCode,
   AppApiErrorPayload,
   AppApiEvent,

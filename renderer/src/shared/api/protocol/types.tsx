@@ -207,6 +207,7 @@ export interface HostStatusSummary {
 // ---------------------------------------------------------------------------------------------------
 
 export type CreateBotParams = {
+  readonly isolatedWorktree?: boolean;
   readonly name: string;
   readonly id?: string;
   readonly description?: string;
@@ -222,7 +223,39 @@ export type CreateBotParams = {
   | { readonly adoptPaneId: string; readonly provider?: string }
 );
 
+export interface Automation {
+  id: string;
+  chatId: string;
+  botId: string;
+  prompt: string;
+  nextAt: number | null;
+  intervalMinutes: number | null;
+  paused: boolean;
+}
 export interface AppApiMethods {
+  "automation.create": {
+    params: {
+      chatId: string;
+      botId: string;
+      prompt: string;
+      firstAt: number;
+      intervalMinutes: number | null;
+    };
+    result: string;
+  };
+  "automation.list": { params: { chatId: string }; result: Automation[] };
+  "automation.history": {
+    params: { id: string };
+    result: { started: number; entryId: string | null; error: string | null }[];
+  };
+  "automation.pause": { params: { id: string; paused: boolean }; result: null };
+  "automation.delete": { params: { id: string }; result: null };
+  "automation.run": { params: { id: string }; result: null };
+  "bot.workspaceChanges": { params: { botId: string }; result: string };
+  "chat.sentPrompts": {
+    params: { chatId: string; beforeSeq?: number };
+    result: [number, string][];
+  };
   "chat.list": { params: void; result: ChatSummary[] };
   "chat.openDirect": { params: { readonly botId: string }; result: ChatSummary };
   "chat.search": { params: { readonly query?: string }; result: ChatSummary[] };

@@ -1,3 +1,5 @@
+mod automations;
+pub(crate) use automations::{Automation, AutomationRun};
 mod bookmarks;
 mod bots;
 mod channel_members;
@@ -94,6 +96,7 @@ impl Store {
 }
 
 pub(crate) struct Repositories<'db> {
+    pub automations: automations::Automations<'db>,
     pub bots: Bots<'db>,
     pub inbox: Inbox<'db>,
     pub chats: Chats<'db>,
@@ -139,6 +142,7 @@ impl Database {
             tx.execute_batch(include_str!("separate_bots.sql"))?;
             tx.commit()?;
         }
+        connection.execute_batch(include_str!("automations.sql"))?;
         connection.execute_batch(include_str!("user_channels.sql"))?;
         if connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))? == 1 {
             let tx = connection.transaction()?;
@@ -165,6 +169,7 @@ impl Database {
         let mut db = self.0.lock().unwrap();
         let tx = db.transaction()?;
         let repositories = Repositories {
+            automations: automations::Automations::new(&tx),
             bots: Bots::new(&tx),
             inbox: Inbox::new(&tx),
             chats: Chats::new(&tx),

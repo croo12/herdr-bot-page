@@ -79,6 +79,16 @@ impl Engine {
                 let _ = engine.sessions.herdr.ensure();
             }
             while let Some(engine) = weak.upgrade() {
+                let at = crate::domain::now() as i64;
+                if let Ok(due) = engine.store.tx(|repos, _| repos.automations.due(at)) {
+                    for id in due {
+                        if let Err(error) = engine.store.tx(|repos, events| {
+                            repos.dispatch_automation(&id, at, false, &engine.user, events)
+                        }) {
+                            eprintln!("dispatch automation {id}: {error:#}");
+                        }
+                    }
+                }
                 let _ = engine.recover_work();
                 let _ = crate::application::refresh_prompts(&engine.store, &engine.sessions);
                 drop(engine);

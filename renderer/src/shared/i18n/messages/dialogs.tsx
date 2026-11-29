@@ -1,5 +1,20 @@
 /** Dialogs/panels catalog fragment -- New bot/room, Settings, info panels, confirmations, onboarding. */
 export const en = {
+  "worktree.new": "Start in an isolated Git worktree",
+  "worktree.help": "Creates a new branch from HEAD. The bot uses the new checkout.",
+  "workspace.changes": "Workspace changes",
+  "workspace.refresh": "Refresh changes",
+  "bot.template": "Role template",
+  "bot.blank": "From scratch",
+  "bot.reviewer": "Code reviewer",
+  "bot.tester": "Test engineer",
+  "bot.release": "Release editor",
+  "bot.reviewer.prompt":
+    "Review changes for correctness and regressions. Cite files and explain how to verify each finding.",
+  "bot.tester.prompt":
+    "Reproduce reported behavior, identify missing tests and report reproducible results.",
+  "bot.release.prompt":
+    "Summarize the changes in this checkout and draft release notes grouped by user impact.",
   "dialogs.settings.shortcuts": "Keyboard shortcuts",
   "dialogs.settings.sidebarToggle": "Toggle sidebar",
   "dialogs.settings.messageSize": "Message text size",
@@ -121,6 +136,20 @@ export const en = {
 } as const;
 
 export const ko = {
+  "worktree.new": "별도 Git 작업 트리에서 시작",
+  "worktree.help": "현재 HEAD에서 새 브랜치를 만들고 그 작업 트리에서 봇을 실행합니다.",
+  "workspace.changes": "작업 폴더 변경 사항",
+  "workspace.refresh": "변경 사항 새로 고침",
+  "bot.template": "역할 템플릿",
+  "bot.blank": "직접 작성",
+  "bot.reviewer": "코드 리뷰어",
+  "bot.tester": "테스트 담당자",
+  "bot.release": "릴리스 편집자",
+  "bot.reviewer.prompt":
+    "변경 사항의 정확성과 회귀를 검토하세요. 발견한 문제마다 파일과 검증 방법을 제시하세요.",
+  "bot.tester.prompt": "보고된 동작을 재현하고 누락된 테스트를 찾아 재현 가능한 결과를 보고하세요.",
+  "bot.release.prompt":
+    "이 작업 폴더의 변경 사항을 요약하고 사용자에게 미치는 영향에 따라 릴리스 노트 초안을 작성하세요.",
   "dialogs.settings.shortcuts": "키보드 단축키",
   "dialogs.settings.sidebarToggle": "사이드바 접기·펼치기",
   "dialogs.settings.messageSize": "메시지 글자 크기",

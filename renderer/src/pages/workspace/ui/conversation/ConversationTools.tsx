@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Download, ListChecks, Search } from "lucide-react";
+import { ScheduledJobs } from "./ScheduledJobs.tsx";
+import { CalendarClock, Download, ListChecks, Search } from "lucide-react";
 import { useBridge } from "#shared/api/desktop/BridgeContext.tsx";
 import type { ChatSummary } from "#shared/api/index.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
@@ -13,7 +14,7 @@ import { requestJumpToMessage } from "../../model/jump-target.tsx";
 
 export function ConversationTools({ chat }: { chat: ChatSummary }) {
   const { t } = useT();
-  const [view, setView] = useState<"tasks" | "export" | null>(null);
+  const [view, setView] = useState<"tasks" | "export" | "schedule" | null>(null);
   return (
     <>
       <IconButton
@@ -23,6 +24,11 @@ export function ConversationTools({ chat }: { chat: ChatSummary }) {
       >
         <Search size={16} />
       </IconButton>
+      {!chat.archived && (
+        <IconButton size="sm" aria-label={t("schedule.title")} onClick={() => setView("schedule")}>
+          <CalendarClock size={16} />
+        </IconButton>
+      )}
       {chat.kind === "room" && (
         <IconButton size="sm" aria-label={t("conversation.tasks")} onClick={() => setView("tasks")}>
           <ListChecks size={16} />
@@ -36,9 +42,17 @@ export function ConversationTools({ chat }: { chat: ChatSummary }) {
           open
           onClose={() => setView(null)}
           closeLabel={t("common.close")}
-          title={t(view === "tasks" ? "conversation.tasks" : "conversation.export")}
+          title={t(
+            view === "schedule"
+              ? "schedule.title"
+              : view === "tasks"
+                ? "conversation.tasks"
+                : "conversation.export",
+          )}
         >
-          {view === "tasks" ? (
+          {view === "schedule" ? (
+            <ScheduledJobs chat={chat} close={() => setView(null)} />
+          ) : view === "tasks" ? (
             <TaskList chat={chat} close={() => setView(null)} />
           ) : (
             <ExportChat chat={chat} close={() => setView(null)} />

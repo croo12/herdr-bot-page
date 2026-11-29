@@ -22,6 +22,8 @@ pub(super) struct CreateBotRequest {
     adopt_pane_id: Option<String>,
     cwd: Option<PathBuf>,
     allow_home_cwd: Option<bool>,
+    #[serde(default)]
+    isolated_worktree: bool,
     request_id: Option<String>,
     pub(super) locale: Option<String>,
 }
@@ -43,6 +45,7 @@ impl CreateBotRequest {
                     .context("invalid_args: missing provider")?,
                 cwd: self.cwd,
                 allow_home_cwd: self.allow_home_cwd.unwrap_or(false),
+                isolated_worktree: self.isolated_worktree,
             },
         };
         Ok(CreateBotInput {

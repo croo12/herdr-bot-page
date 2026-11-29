@@ -21,6 +21,7 @@ import {
   olderPageScrollAdjustment,
 } from "../../model/conversation/scroll-anchor.tsx";
 import { useMarkRead } from "../../model/conversation/useMarkRead.tsx";
+import { QuoteSelection } from "./QuoteSelection.tsx";
 import { WorkingIndicator } from "./WorkingIndicator.tsx";
 import styles from "./Transcript.module.css";
 
@@ -229,6 +230,7 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
         })}
         <WorkingIndicator workingBots={workingBots} />
       </div>
+      {!chat.archived && <QuoteSelection chatId={chatId} />}
       {!atBottom && (
         <button
           type="button"

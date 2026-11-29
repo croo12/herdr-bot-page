@@ -1,9 +1,9 @@
 /**
  * Staged attachment chips, shown above the composer's text row, inside the same bordered card: a small
  * rounded card per file -- bold filename, byte size in tertiary text on the line below, a bordered "×"
- * remove button -- in a row that wraps. Deliberately no thumbnail preview for an image attachment --
- * `resolveAttachmentMedia` exists but isn't wired into staging, by design, not an oversight.
+ * remove button and an expandable thumbnail for supported images.
  */
+import { ImageDraftPreview } from "./ImageDraftPreview.tsx";
 import { X } from "lucide-react";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import type { StagedAttachmentDraft } from "../model/draft-codec.tsx";
@@ -28,6 +28,9 @@ export function AttachmentChips({ attachments, onRemove }: AttachmentChipsProps)
     <div className={styles["hb-attachment-chips"]}>
       {attachments.map((attachment) => (
         <div key={attachment.path} className={styles["hb-attachment-chip"]}>
+          {/\.(png|jpe?g|gif|webp|bmp|avif|ico)$/i.test(attachment.filename) && (
+            <ImageDraftPreview file={attachment} />
+          )}
           <span className={styles["hb-attachment-chip-name"]} title={attachment.filename}>
             {attachment.filename}
           </span>

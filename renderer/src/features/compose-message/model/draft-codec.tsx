@@ -52,6 +52,25 @@ function isComposerDraftState(value: unknown): value is ComposerDraftState {
   return candidate["attachments"].every(isStagedAttachmentDraft);
 }
 
+export function quoteInDraft(raw: string, text: string): string {
+  const draft = decodeDraft(raw);
+  const existing = isDocEmpty(draft.doc) ? [] : (draft.doc.content ?? []);
+  const quote = text
+    .trim()
+    .split(/\r?\n/)
+    .flatMap((line, index) => [
+      ...(index ? [{ type: "hardBreak" }] : []),
+      { type: "text", text: "> " + line },
+    ]);
+  return encodeDraft({
+    ...draft,
+    doc: {
+      type: "doc",
+      content: [...existing, { type: "paragraph", content: quote }, { type: "paragraph" }],
+    },
+  });
+}
+
 export function draftPreview(value: string): string {
   const { doc, attachments } = decodeDraft(value);
   return (

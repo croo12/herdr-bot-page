@@ -5,6 +5,7 @@ import type {
   AppApiEventType,
   AppApiTransport,
   AppSettings,
+  Automation,
   ChatSummary,
   ReasoningEffort,
   TranscriptEntry,
@@ -16,6 +17,27 @@ function clone<T>(value: T): T {
 }
 
 export function createFakeAppApi(): AppApiTransport {
+  const jobs = new Map<string, Automation>();
+  const runs = new Map<
+    string,
+    { started: number; entryId: string | null; error: string | null }[]
+  >();
+  function dispatchJob(job: Automation) {
+    const chat = requireChat(job.chatId);
+    const available = !chat.archived && chat.memberIds.includes(job.botId);
+    const entry = available
+      ? appendUserMessage({ chatId: job.chatId, text: job.prompt, scheduledFor: job.botId })
+      : null;
+    if (!available) job.paused = true;
+    runs.set(job.id, [
+      {
+        started: Date.now(),
+        entryId: entry?.entryId ?? null,
+        error: available ? null : "recipient_unavailable",
+      },
+      ...(runs.get(job.id) ?? []),
+    ]);
+  }
   const bookmarks = new Map<string, { chatId: string; entryId: string; preview: string }>();
   const chats = new Map<string, ChatSummary>(DEMO_CHATS.map((chat) => [chat.id, clone(chat)]));
   const transcripts = new Map<string, TranscriptEntry[]>(
@@ -123,7 +145,89 @@ export function createFakeAppApi(): AppApiTransport {
     };
   }
 
+  function appendUserMessage(params: {
+    chatId: string;
+    text: string;
+    richText?: string;
+    replyTo?: string;
+    attachmentPaths?: readonly string[];
+    clientNonce?: string;
+    scheduledFor?: string;
+  }) {
+    const chat = requireChat(params.chatId);
+    const entries = transcripts.get(params.chatId) ?? [];
+    // Use the same attachment lines and optional metadata as a persisted transcript entry.
+    const content =
+      params.attachmentPaths != null && params.attachmentPaths.length > 0
+        ? `${params.text}\n\n${params.attachmentPaths.map((path) => `(attached: ${path})`).join("\n")}`
+        : params.text;
+    const entry: TranscriptEntry = {
+      id: `demo-sent-${Date.now()}`,
+      kind: "message",
+      scheduledFor: params.scheduledFor,
+      seq: nextEntrySeq(params.chatId),
+      timestampMs: Date.now(),
+      content,
+      author: { id: "user", name: "Me" },
+      ...(params.richText == null ? {} : { richText: params.richText }),
+      ...(params.replyTo == null ? {} : { replyTo: params.replyTo }),
+    };
+    transcripts.set(params.chatId, [...entries, entry]);
+    emit("transcript.entryAppended", { chatId: params.chatId, entry });
+    putChat({
+      ...chat,
+      lastMessagePreview: params.text,
+      lastMessageAt: entry.timestampMs,
+      lastActivityAt: entry.timestampMs,
+    });
+    return { entryId: entry.id };
+  }
+
   const methods: Record<string, (params: any) => unknown> = {
+    "bot.workspaceChanges": () => "## demo/main",
+    "chat.sentPrompts": ({ chatId, beforeSeq = Infinity }) =>
+      (transcripts.get(chatId) ?? [])
+        .filter((entry) => entry.kind === "message" && !entry.scheduledFor && entry.seq < beforeSeq)
+        .reverse()
+        .slice(0, 50)
+        .map((entry) => [entry.seq, entry.content]),
+    "automation.create": ({ chatId, botId, prompt, firstAt, intervalMinutes }) => {
+      const id = crypto.randomUUID();
+      jobs.set(id, { id, chatId, botId, prompt, nextAt: firstAt, intervalMinutes, paused: false });
+      return id;
+    },
+    "automation.list": ({ chatId }) => {
+      const result = [...jobs.values()].filter((job) => job.chatId === chatId);
+      for (const job of result) {
+        if (!job.paused && job.nextAt !== null && job.nextAt <= Date.now()) {
+          dispatchJob(job);
+          if (!job.paused)
+            job.nextAt = job.intervalMinutes
+              ? job.nextAt +
+                (Math.floor((Date.now() - job.nextAt) / (job.intervalMinutes * 60000)) + 1) *
+                  job.intervalMinutes *
+                  60000
+              : null;
+        }
+      }
+      return clone(result.reverse());
+    },
+    "automation.history": ({ id }) => clone(runs.get(id) ?? []),
+    "automation.pause": ({ id, paused }) => {
+      const job = jobs.get(id);
+      if (job) job.paused = paused;
+      return null;
+    },
+    "automation.run": ({ id }) => {
+      const job = jobs.get(id);
+      if (job) dispatchJob(job);
+      return null;
+    },
+    "automation.delete": ({ id }) => {
+      jobs.delete(id);
+      runs.delete(id);
+      return null;
+    },
     "chat.openDirect": ({ botId }: { botId: string }) => {
       const bot = requireChat(botId);
       const existing = [...chats.values()].find(
@@ -303,41 +407,7 @@ export function createFakeAppApi(): AppApiTransport {
       return { entries: thread };
     },
 
-    "message.send": (params: {
-      chatId: string;
-      text: string;
-      richText?: string;
-      replyTo?: string;
-      attachmentPaths?: readonly string[];
-      clientNonce?: string;
-    }) => {
-      const chat = requireChat(params.chatId);
-      const entries = transcripts.get(params.chatId) ?? [];
-      // Use the same attachment lines and optional metadata as a persisted transcript entry.
-      const content =
-        params.attachmentPaths != null && params.attachmentPaths.length > 0
-          ? `${params.text}\n\n${params.attachmentPaths.map((path) => `(attached: ${path})`).join("\n")}`
-          : params.text;
-      const entry: TranscriptEntry = {
-        id: `demo-sent-${Date.now()}`,
-        kind: "message",
-        seq: nextEntrySeq(params.chatId),
-        timestampMs: Date.now(),
-        content,
-        author: { id: "user", name: "Me" },
-        ...(params.richText == null ? {} : { richText: params.richText }),
-        ...(params.replyTo == null ? {} : { replyTo: params.replyTo }),
-      };
-      transcripts.set(params.chatId, [...entries, entry]);
-      emit("transcript.entryAppended", { chatId: params.chatId, entry });
-      putChat({
-        ...chat,
-        lastMessagePreview: params.text,
-        lastMessageAt: entry.timestampMs,
-        lastActivityAt: entry.timestampMs,
-      });
-      return { entryId: entry.id };
-    },
+    "message.send": appendUserMessage,
     "message.react": (params: { chatId: string; entryId: string; emoji: string }) => {
       const entries = transcripts.get(params.chatId) ?? [];
       const index = entries.findIndex((entry) => entry.id === params.entryId);

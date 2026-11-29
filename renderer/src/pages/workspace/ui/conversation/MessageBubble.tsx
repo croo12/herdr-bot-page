@@ -90,6 +90,14 @@ export function MessageBubble({
         )}
 
         <MarkerBadges entry={entry} />
+        {typeof entry.scheduledFor === "string" && (
+          <small>
+            {t("schedule.dispatched", {
+              name:
+                chats.find((chat) => chat.id === entry.scheduledFor)?.name ?? entry.scheduledFor,
+            })}
+          </small>
+        )}
 
         <Bubble
           align={mine ? "end" : "start"}
@@ -113,7 +121,9 @@ export function MessageBubble({
             {entry.permissionDecision && (
               <strong>{t(`conversation.decision.${entry.permissionDecision}`)}</strong>
             )}
-            <MarkdownView text={text} richText={richText} members={members} />
+            <div data-quote-chat={mine ? undefined : chat.id}>
+              <MarkdownView text={text} richText={richText} members={members} />
+            </div>
             <Attachments paths={attachmentPaths} />
           </BubbleContent>
           <HoverActions

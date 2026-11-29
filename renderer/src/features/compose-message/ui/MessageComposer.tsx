@@ -28,6 +28,7 @@ import { createMentionSuggestion } from "./mention-suggestion.tsx";
 import { placeholderKey } from "../model/placeholder.tsx";
 import { buildMessagePayload, isDocEmpty } from "../model/rich-text.tsx";
 import type { DocNode, MentionNameResolver } from "../model/rich-text.tsx";
+import { usePromptRecall } from "../model/usePromptRecall.tsx";
 import { ReplyPreviewBar } from "./ReplyPreviewBar.tsx";
 import { useReplyTarget } from "../model/reply-target.tsx";
 import styles from "./MessageComposer.module.css";
@@ -222,6 +223,8 @@ export function MessageComposer({
     },
     [],
   );
+
+  usePromptRecall(editor, chatId, client);
 
   // Keep the two callbacks the editor's (once-built) extensions close over up to date, without ever
   // recreating the editor itself.
