@@ -190,8 +190,30 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
             .unwrap()["entries"]
             .clone()
     };
+    let listed = engine.call("chat.list", json!({})).unwrap();
+    let pair = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == private)
+        .unwrap();
+    assert_eq!(pair["name"], "peer ↔ worker");
+    assert_eq!(pair["includesUser"], false);
+    assert_eq!(page(&private, None), page(&private, Some("p2")));
+    assert!(
+        herdr_engine::ipc::request(home, "transcript.page", &json!({"chatId":private})).is_err()
+    );
     assert!(engine
-        .call("transcript.page", json!({"chatId":private}))
+        .call(
+            "message.send",
+            json!({"chatId":private, "text":"observer write"})
+        )
+        .is_err());
+    assert!(engine
+        .call(
+            "transcript.page",
+            json!({"chatId":private, "paneId":"unknown"})
+        )
         .is_err());
 
     for (index, decision) in ["approve", "human", "answer"].into_iter().enumerate() {
@@ -227,6 +249,19 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
             .find(|entry| entry["kind"] == "prompt")
             .unwrap();
         assert_eq!(card["permissionReview"]["reviewerId"], "peer");
+        let observed = engine
+            .call(
+                "transcript.thread",
+                json!({"chatId":private, "rootId":card["id"]}),
+            )
+            .unwrap();
+        assert_eq!(observed["entries"][0]["id"], card["id"]);
+        assert!(engine
+            .call(
+                "message.react",
+                json!({"chatId":private, "entryId":card["id"], "emoji":"ok"})
+            )
+            .is_err());
         let bots = engine.call("chat.list", json!({})).unwrap();
         let worker = bots
             .as_array()
@@ -252,6 +287,12 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
             engine.call("cli.say",json!({"paneId":pane,"chatId":private,"replyTo":ticket,"decision":decision,"text":reason}))
         };
         assert!(decide("p1").is_err());
+        let missing_decision = engine.call(
+            "cli.say",
+            json!({"paneId":"p2","chatId":private,"replyTo":ticket,"text":"I am reviewing this."}),
+        ).unwrap_err();
+        assert!(missing_decision.to_string().contains("--decision"));
+        assert_eq!(thread().as_array().unwrap().len(), 1);
         decide("p2").unwrap();
         if decision == "human" {
             let referred = thread();
@@ -286,6 +327,16 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
             .iter()
             .all(|entry| entry["author"]["id"] != "worker" && entry.get("delegation").is_none()));
         let messages = page(&private, Some("p2"));
+        let search = json!({"chatId":private, "query":"Verified the delegated build"});
+        assert_eq!(
+            engine.call("message.search", search.clone()).unwrap()[0]["chatName"],
+            pair["name"]
+        );
+        assert_eq!(
+            herdr_engine::ipc::request(home, "message.search", &search).unwrap(),
+            json!([])
+        );
+        assert_eq!(page(&private, None), messages);
         for text in [
             "Check the delegated build",
             "Which build should I check?",
@@ -335,4 +386,60 @@ fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {
         .unwrap()
         .iter()
         .all(|item| item["messageId"] != failed["messageId"]));
+
+    // The pane keeps working when Herdr loses its wait response. Its first
+    // approval can appear after the worker has already released its in-memory turn.
+    fs::remove_file(home.join("delegation-failure")).unwrap();
+    fs::remove_file(home.join("delegated-once")).unwrap();
+    fs::remove_file(home.join("ticket")).ok();
+    fs::write(home.join("interrupt-worker-wait"), "").unwrap();
+    engine
+        .call(
+            "message.send",
+            json!({"chatId":room,"text":"Verify the build again"}),
+        )
+        .unwrap();
+    wait(|| {
+        home.join("worker-still-running").exists()
+            && inbox()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["chatId"] == private && entry["state"] == "unconfirmed")
+    });
+    fs::write(home.join("blocked"), "--lib").unwrap();
+    wait(|| home.join("ticket").exists());
+    let ticket = fs::read_to_string(home.join("ticket")).unwrap();
+    let entries = page(&private, Some("p2"));
+    let card = entries
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|entry| entry["kind"] == "prompt")
+        .unwrap();
+    assert_eq!(card["requestedReviewer"], "peer");
+    assert!(engine
+        .call(
+            "prompt.answer",
+            json!({"botId":"worker","signature":card["prompt"]["signature"],"action":"cancel"})
+        )
+        .is_err());
+    fs::write(home.join("unreadable-screen"), "").unwrap();
+    wait(|| home.join("read-failed").exists());
+    let worker = || {
+        engine
+            .call("chat.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == "worker")
+            .unwrap()
+            .clone()
+    };
+    assert!(worker()["awaitingUserResponse"].is_null());
+    fs::remove_file(home.join("unreadable-screen")).unwrap();
+    fs::remove_file(home.join("worker-still-running")).unwrap();
+    engine.call("cli.say", json!({"paneId":"p2","chatId":private,"replyTo":ticket,"decision":"deny","text":"I have enough information."})).unwrap();
 }

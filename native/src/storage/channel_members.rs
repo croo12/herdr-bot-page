@@ -122,11 +122,59 @@ mod tests {
             };
             assert_eq!(alice_channels()?, ["dm", "team"]);
             chats.save_room_members(chats.snapshot("team")?, &["bob".into()])?;
-            chats.archive_direct(chats.snapshot("dm")?, events)?;
+            chats.archive_direct(&chats.snapshot("dm")?, events)?;
             assert_eq!(alice_channels()?, ["dm"]);
             assert!(chats.snapshot("dm")?.archived());
             Ok(())
         })
+    }
+
+    #[test]
+    fn desktop_observes_peer_conversations_as_they_change() -> Result<()> {
+        use crate::domain::{channel::ChannelScope, message::Message};
+        use crate::storage::{MessageMetadata, Store, StoreChange};
+        use std::sync::mpsc;
+
+        let home = tempfile::tempdir()?;
+        let (sender, receiver) = mpsc::channel();
+        let store = Store::open(home.path(), move |event| sender.send(event.change).unwrap())?;
+        store.tx(|repos, events| {
+            for (id, name) in [("alice", "Alice"), ("bob", "Bob")] {
+                repos
+                    .chats
+                    .save(&json!({"id":id,"kind":"bot","name":name}))?;
+            }
+            let direct = repos
+                .chats
+                .open_direct_snapshot("bob", Some("alice"), events)?;
+            let channel = direct.id()?;
+            assert!(!direct.visible_to(&Participant::User));
+            assert!(!direct.visible_to(&Participant::Bot("third".into())));
+            let message = Message::new(
+                channel.into(),
+                Participant::Bot("alice".into()),
+                "Review this",
+            );
+            let mut entry =
+                repos.append_message(&message, "Alice", &MessageMetadata::default(), events)?;
+            entry.toggle_reaction("ok");
+            repos.update(channel, &entry, events)?;
+            assert!(repos
+                .chats
+                .visible_snapshots(ChannelScope::UserChannels)?
+                .iter()
+                .all(|row| row.id().unwrap() != channel));
+            Ok(())
+        })?;
+        let changes: Vec<_> = receiver.try_iter().collect();
+        assert!(matches!(&changes[..], [
+            StoreChange::ChatListChanged(rows),
+            StoreChange::EntryAppended { chat_id, .. },
+            StoreChange::ChatChanged(summary),
+            StoreChange::EntryUpdated { chat_id: updated, .. },
+        ] if rows.iter().any(|row| row.name() == "Alice ↔ Bob")
+            && summary.name() == "Alice ↔ Bob" && summary.id()? == chat_id && updated == chat_id));
+        Ok(())
     }
 
     #[test]
@@ -145,13 +193,13 @@ mod tests {
             chats.save(&json!({"id":"tester","kind":"bot","name":"Last"}))?;
             chats.save_changed(&legacy, events)?;
             assert!(matches!(events.pending.last(), Some(crate::storage::StoreChange::ChatChanged(chat)) if chat.name() == "Last"));
-            chats.archive_direct(chats.snapshot(id)?, events)?;
+            chats.archive_direct(&chats.snapshot(id)?, events)?;
             chats.delete("tester")?;
             chats.save(&json!({"id":"tester","kind":"bot","name":"Replacement"}))?;
             let replacement = chats.open_direct_snapshot("tester", None, events)?;
             assert_ne!(replacement.id()?, id);
             assert_eq!(replacement.name(), "Replacement");
-            chats.archive_direct(chats.snapshot(id)?, events)?;
+            chats.archive_direct(&chats.snapshot(id)?, events)?;
             assert_eq!(chats.snapshot(id)?.name(), "Last");
             Ok(())
         })

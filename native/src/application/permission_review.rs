@@ -30,7 +30,8 @@ pub(crate) fn post_reply(
                 room: input.chat_id,
                 ticket,
                 reason,
-                decision: decision.unwrap_or(ReviewDecision::Human),
+                decision: decision
+                    .context("invalid_args: specify a review decision with --decision")?,
             };
             return apply_review(store, sessions, user, &reply);
         }

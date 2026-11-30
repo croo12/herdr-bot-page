@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { useChatMembers } from "../../model/useChat.tsx";
+import { isBotConversation, useChatMembers } from "../../model/useChat.tsx";
 import { useStatus } from "../../model/useStatus.tsx";
 import { useStoreContext } from "../../model/store/StoreProvider.tsx";
 import { formatClockTime } from "#shared/lib/time/format-time.tsx";
@@ -38,7 +38,8 @@ export function SidebarRow({
   onTogglePin,
 }: SidebarRowProps) {
   const members = useChatMembers(chat);
-  const peer = chat.kind === "direct" && !chat.archived ? members[0] : undefined;
+  const observing = isBotConversation(chat);
+  const peer = chat.kind === "direct" && !observing && !chat.archived ? members[0] : undefined;
   const status = useStatus(peer ?? chat);
   const waiting = sidebarWaitingReason(chat);
   const { t } = useT();
@@ -91,7 +92,7 @@ export function SidebarRow({
         aria-label={rail ? chat.name : undefined}
         title={rail ? chat.name : undefined}
       >
-        {chat.kind !== "room" ? (
+        {chat.kind !== "room" && !observing ? (
           <Avatar
             kind="bot"
             color={resolvePersonaColor(peer?.avatarColor ?? chat.avatarColor)}
@@ -105,7 +106,7 @@ export function SidebarRow({
               color: resolvePersonaColor(member.avatarColor),
               name: member.name,
             }))}
-            meLabel={t("common.me")}
+            meLabel={observing ? undefined : t("common.me")}
           />
         )}
         {!rail && (

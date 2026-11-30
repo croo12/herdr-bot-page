@@ -1,6 +1,8 @@
 use super::{ChatSnapshot, Events, StoreChange};
-use crate::domain::participant::Participant;
-use crate::domain::{channel::Channel, need};
+use crate::domain::{
+    channel::{Channel, ChannelScope},
+    need,
+};
 use anyhow::anyhow;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -27,19 +29,11 @@ impl<'db> Chats<'db> {
             .optional()?)
     }
 
-    pub(crate) fn archive_direct(
-        &self,
-        chat: super::ChatSnapshot,
-        events: &mut Events,
-    ) -> Result<()> {
+    pub(crate) fn archive_direct(&self, chat: &ChatSnapshot, events: &mut Events) -> Result<()> {
         if chat.archived() {
             return Ok(());
         }
-        let mut archived = if chat.visible_to(&Participant::User) {
-            self.user_channel(chat.id()?)?.0
-        } else {
-            chat.0
-        };
+        let mut archived = self.workspace_channel(chat.id()?)?.0;
         archived["directPair"] = Value::Null;
         archived["archived"] = true.into();
         self.db
@@ -79,9 +73,7 @@ impl<'db> Chats<'db> {
         row["directPair"] = Self::direct_pair(bot, peer).into();
         row["includesUser"] = peer.is_none().into();
         self.save(&row)?;
-        if peer.is_none() {
-            self.notify_list_changed(events)?;
-        }
+        self.notify_list_changed(events)?;
         row["name"] = profile["name"].clone();
         Ok(row)
     }
@@ -103,10 +95,15 @@ impl<'db> Chats<'db> {
             |row| row.get(0),
         )?)
     }
-    pub(crate) fn visible_snapshots(&self) -> Result<Vec<ChatSnapshot>> {
-        let mut query = self.db.prepare(
-            "SELECT data FROM user_bot_profiles UNION ALL SELECT data FROM user_channels",
-        )?;
+    pub(crate) fn visible_snapshots(&self, scope: ChannelScope) -> Result<Vec<ChatSnapshot>> {
+        let mut query = self.db.prepare(match scope {
+            ChannelScope::Workspace => {
+                "SELECT data FROM user_bot_profiles UNION ALL SELECT data FROM workspace_channels"
+            }
+            ChannelScope::UserChannels => {
+                "SELECT data FROM user_bot_profiles UNION ALL SELECT data FROM user_channels"
+            }
+        })?;
         let rows = query.query_map([], |row| Ok(ChatSnapshot(row.get(0)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -123,17 +120,17 @@ impl<'db> Chats<'db> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    fn user_channel(&self, id: &str) -> Result<ChatSnapshot> {
-        Ok(self
-            .db
-            .query_row("SELECT data FROM user_channels WHERE id=?", [id], |row| {
-                Ok(ChatSnapshot(row.get(0)?))
-            })?)
+    fn workspace_channel(&self, id: &str) -> Result<ChatSnapshot> {
+        Ok(self.db.query_row(
+            "SELECT data FROM workspace_channels WHERE id=?",
+            [id],
+            |row| Ok(ChatSnapshot(row.get(0)?)),
+        )?)
     }
     pub(crate) fn notify_list_changed(&self, events: &mut Events) -> Result<()> {
-        events
-            .pending
-            .push(StoreChange::ChatListChanged(self.visible_snapshots()?));
+        events.pending.push(StoreChange::ChatListChanged(
+            self.visible_snapshots(ChannelScope::Workspace)?,
+        ));
         Ok(())
     }
 
@@ -177,17 +174,15 @@ impl<'db> Chats<'db> {
         mut chat: ChatSnapshot,
         events: &mut Events,
     ) -> Result<ChatSnapshot> {
-        if chat.visible_to(&Participant::User) {
-            if chat.is_direct() && !chat.archived() {
-                chat = self.user_channel(chat.id()?)?;
-            } else if chat.is_bot()
-                && chat.0["bot"]["status"] == "blocked"
-                && chat.0["awaitingUserResponse"].is_null()
-            {
-                chat.0["bot"]["pendingPrompt"] = Value::Null;
-            }
-            events.pending.push(StoreChange::ChatChanged(chat.clone()));
+        if chat.is_direct() {
+            chat = self.workspace_channel(chat.id()?)?;
+        } else if chat.is_bot()
+            && chat.0["bot"]["status"] == "blocked"
+            && chat.0["awaitingUserResponse"].is_null()
+        {
+            chat.0["bot"]["pendingPrompt"] = Value::Null;
         }
+        events.pending.push(StoreChange::ChatChanged(chat.clone()));
         Ok(chat)
     }
 

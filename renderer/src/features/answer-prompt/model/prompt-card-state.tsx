@@ -16,7 +16,7 @@ import {
 import type { PromptEntryAnswer } from "#shared/api/transcript/entry-shapes.tsx";
 import type { TranscriptEntry } from "#shared/api/index.tsx";
 
-export type PromptCardMode = "live" | "answered" | "inert" | "hidden";
+export type PromptCardMode = "live" | "answered" | "inert" | "hidden" | "observed";
 
 export interface PromptCardView {
   readonly mode: PromptCardMode;
@@ -31,11 +31,14 @@ const HIDDEN: PromptCardView = { mode: "hidden", prompt: null, answer: null };
 export function derivePromptCardView(
   entry: TranscriptEntry,
   livePendingPrompt: PendingPrompt | null,
+  readOnly = false,
 ): PromptCardView {
   const prompt = getPrompt(entry);
   if (prompt == null) return HIDDEN;
   const status = getPromptStatus(entry);
   if (status === "superseded") return HIDDEN;
+  if (readOnly || entry.requestedReviewer != null)
+    return { mode: "observed", prompt, answer: getPromptAnswer(entry) };
 
   if (
     status === "pending" &&

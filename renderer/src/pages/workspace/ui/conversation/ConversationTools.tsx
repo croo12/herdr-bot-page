@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ScheduledJobs } from "./ScheduledJobs.tsx";
+import { isBotConversation } from "../../model/useChat.tsx";
 import { CalendarClock, Download, ListChecks, Search } from "lucide-react";
 import { useBridge } from "#shared/api/desktop/BridgeContext.tsx";
 import type { ChatSummary } from "#shared/api/index.tsx";
@@ -24,7 +25,7 @@ export function ConversationTools({ chat }: { chat: ChatSummary }) {
       >
         <Search size={16} />
       </IconButton>
-      {!chat.archived && (
+      {!chat.archived && !isBotConversation(chat) && (
         <IconButton size="sm" aria-label={t("schedule.title")} onClick={() => setView("schedule")}>
           <CalendarClock size={16} />
         </IconButton>

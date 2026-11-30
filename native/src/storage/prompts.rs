@@ -3,6 +3,7 @@ use crate::domain::{
     message::Message,
     participant::Participant,
     prompt::{PendingPrompt, PermissionReview, PromptAnswer},
+    TurnContext,
 };
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
@@ -21,6 +22,49 @@ pub(crate) struct Prompts<'db> {
 impl<'db> Prompts<'db> {
     pub(crate) fn new(db: &'db Connection) -> Self {
         Self { db }
+    }
+
+    pub(crate) fn record_peer_turn(
+        &self,
+        bot: &str,
+        pane: &str,
+        context: &TurnContext,
+        chat: &str,
+    ) -> Result<()> {
+        self.clear_peer_turn(bot)?;
+        if let (Some(requester), Some(message)) = (&context.requester, context.request_message()) {
+            self.db.execute(
+                "INSERT INTO peer_turns(bot,pane,requester,chat,message) VALUES(?,?,?,?,?)",
+                rusqlite::params![bot, pane, requester, context.request_chat(chat), message],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn peer_turn(&self, bot: &str, pane: &str) -> Result<Option<(String, TurnContext)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT chat,requester,message FROM peer_turns WHERE bot=? AND pane=?",
+                [bot, pane],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        TurnContext {
+                            requester: Some(row.get(1)?),
+                            message_id: Some(row.get(2)?),
+                            return_to: None,
+                        },
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn clear_peer_turn(&self, bot: &str) -> Result<()> {
+        self.db
+            .execute("DELETE FROM peer_turns WHERE bot=?", [bot])?;
+        Ok(())
     }
 
     pub(crate) fn visible_pending(&self) -> Result<Vec<PendingPromptLocation>> {
@@ -232,6 +276,47 @@ impl Repositories<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_peer_turn_retains_its_original_request_only_on_its_pane() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let open = || crate::storage::Store::open(home.path(), |_| {});
+        open()?.tx(|repos, _| {
+            for id in ["worker", "requester"] {
+                repos.chats.save(&json!({"kind":"bot", "id":id}))?;
+            }
+            repos.chats.save(&json!({"kind":"room","id":"origin"}))?;
+            let context = TurnContext {
+                requester: Some("requester".into()),
+                message_id: Some("clarification".into()),
+                return_to: Some(Box::new(crate::domain::ReplyDestination {
+                    chat_id: "origin".into(),
+                    message_id: Some("original-question".into()),
+                })),
+            };
+            repos
+                .prompts
+                .record_peer_turn("worker", "original-pane", &context, "other-chat")
+        })?;
+        open()?.tx(|repos, _| {
+            let (chat, context) = repos.prompts.peer_turn("worker", "original-pane")?.unwrap();
+            assert_eq!(chat, "origin");
+            assert_eq!(context.request_message(), Some("original-question"));
+            assert_eq!(context.requester.as_deref(), Some("requester"));
+            assert!(repos.prompts.peer_turn("worker", "other-pane")?.is_none());
+            repos.prompts.record_peer_turn(
+                "worker",
+                "original-pane",
+                &TurnContext::default(),
+                &chat,
+            )?;
+            assert!(repos
+                .prompts
+                .peer_turn("worker", "original-pane")?
+                .is_none());
+            Ok(())
+        })
+    }
 
     #[test]
     fn pending_locations_only_include_live_requests_addressed_to_the_user() -> Result<()> {

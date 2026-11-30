@@ -126,6 +126,11 @@ impl Database {
         PRIMARY KEY(bot,chat,seq), FOREIGN KEY(chat,seq) REFERENCES entries(chat,seq) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS inbox_ready ON inbox(available);
+    CREATE TABLE IF NOT EXISTS peer_turns(
+        bot TEXT PRIMARY KEY REFERENCES bots(id) ON DELETE CASCADE,
+        pane TEXT NOT NULL, requester TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+        chat TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE, message TEXT NOT NULL
+    );
     UPDATE inbox SET state='pending',available=0 WHERE state='queued';
     UPDATE inbox SET state='unconfirmed' WHERE state='working';
     CREATE INDEX IF NOT EXISTS room_tasks ON entries(chat,seq) WHERE json_type(data,'$.task')='object';

@@ -5,15 +5,20 @@ SELECT id, CASE WHEN json_extract(data, '$.bot.status') = 'blocked'
                 ELSE data END AS data
 FROM bots;
 
-CREATE TEMP VIEW user_channels AS
+CREATE TEMP VIEW workspace_channels AS
 SELECT channel.id,
-       CASE WHEN peer.id IS NULL THEN channel.data
-            ELSE json_set(channel.data, '$.name', json_extract(peer.data, '$.name'))
+       CASE WHEN channel.data->>'$.kind' = 'direct' THEN
+            json_set(channel.data, '$.name',
+                CASE WHEN channel.data->>'$.archived' = 1 AND channel.data->>'$.name' IS NOT NULL
+                     THEN channel.data->>'$.name'
+                     ELSE (SELECT group_concat(coalesce(bot.data->>'$.name', member.value), ' ↔ ' ORDER BY member.key)
+                           FROM json_each(channel.data, '$.memberIds') AS member
+                           LEFT JOIN bots AS bot ON bot.id = member.value AND channel.data->>'$.archived' IS NOT 1)
+                END)
+            ELSE channel.data
        END AS data
-FROM chats AS channel
-LEFT JOIN bots AS peer
-  ON json_extract(channel.data, '$.kind') = 'direct'
- AND json_extract(channel.data, '$.archived') IS NOT 1
- AND peer.id = json_extract(channel.data, '$.memberIds[0]')
-WHERE json_extract(channel.data, '$.kind') IS NOT 'direct'
-   OR json_extract(channel.data, '$.includesUser') = 1;
+FROM chats AS channel;
+
+CREATE TEMP VIEW user_channels AS
+SELECT id, data FROM workspace_channels
+WHERE data->>'$.kind' IS NOT 'direct' OR data->>'$.includesUser' = 1;

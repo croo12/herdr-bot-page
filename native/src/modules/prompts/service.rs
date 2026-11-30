@@ -49,12 +49,15 @@ pub(crate) fn refresh_status(
         });
         let status = live.and_then(HerdrAgent::status).unwrap_or("offline");
         let prompt = if status == "blocked" {
-            read_prompt(
+            let Ok(prompt) = read_prompt(
                 &sessions.herdr,
                 session.required_pane()?,
                 bot.provider.name(),
-            )
-            .ok()
+            ) else {
+                // An unreadable screen is not evidence that the previous prompt was answered.
+                continue;
+            };
+            Some(prompt)
         } else {
             None
         };
@@ -64,11 +67,21 @@ pub(crate) fn refresh_status(
             .unwrap()
             .get(id)
             .map(|turn| (turn.chat.clone(), turn.context.clone()));
-        let active_chat = active_turn
-            .as_ref()
-            .map(|(chat, context)| context.request_chat(chat));
-        let context = active_turn.as_ref().map(|(_, context)| context);
         store.tx(|repos, events| {
+            let turn = match active_turn {
+                None if status == "blocked" => {
+                    repos.prompts.peer_turn(id, session.required_pane()?)?
+                }
+                None if matches!(status, "done" | "idle") => {
+                    repos.prompts.clear_peer_turn(id)?;
+                    None
+                }
+                current => current,
+            };
+            let active_chat = turn
+                .as_ref()
+                .map(|(chat, context)| context.request_chat(chat));
+            let context = turn.as_ref().map(|(_, context)| context);
             // Two consecutive requests can display an identical terminal menu between polls.
             let new_request =
                 match (

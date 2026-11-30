@@ -55,7 +55,7 @@ pub(crate) fn delete_chats(
             for channel in repos.chats.channels_for_bot(&id)? {
                 if channel.is_direct() {
                     // A new bot reusing the same ID must not inherit this conversation.
-                    repos.chats.archive_direct(channel, events)?;
+                    repos.chats.archive_direct(&channel, events)?;
                     continue;
                 }
                 let remaining: Vec<_> = channel

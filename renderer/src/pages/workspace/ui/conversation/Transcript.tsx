@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useChatPreference } from "#shared/lib/chat-preferences.tsx";
-import { useChatMembers } from "../../model/useChat.tsx";
+import { isBotConversation, useChatMembers } from "../../model/useChat.tsx";
 import { useChats } from "../../model/useChats.tsx";
 import type { TranscriptHandle } from "../../model/useTranscript.tsx";
 import { Button, Spinner, useToast } from "#shared/ui/index.tsx";
@@ -40,6 +40,8 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
   const size = useChatPreference("messageSize");
   const members = useChatMembers(chat);
   const chats = useChats();
+  const observing = isBotConversation(chat);
+  const showAuthors = observing || chat.kind === "room";
   const { client } = useStoreContext();
   const { t } = useT();
   const jumpTarget = useJumpTarget(chatId);
@@ -178,7 +180,7 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
             <Spinner />
           </div>
         )}
-        {rows.length === 0 && <EmptyChat />}
+        {rows.length === 0 && <EmptyChat readOnly={observing} />}
         {rows.map((row) => {
           if (row.type === "date")
             return <DateSeparator key={row.key} timestampMs={row.timestampMs} />;
@@ -204,7 +206,11 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
                   client={client}
                   entry={row.entry}
                   botChat={botChat}
-                  showAuthor={chat.kind === "room"}
+                  showAuthor={showAuthors}
+                  readOnly={observing}
+                  reviewerName={
+                    members.find((member) => member.id === row.entry.requestedReviewer)?.name
+                  }
                 />
               </div>
             );
@@ -221,7 +227,7 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
                 chat={chat}
                 entry={row.entry}
                 grouped={row.grouped}
-                showAuthorLabel={chat.kind === "room"}
+                showAuthorLabel={showAuthors}
                 members={mentionCandidates}
                 entriesById={entriesById}
               />
@@ -230,7 +236,7 @@ export function Transcript({ chatId, chat, transcript }: TranscriptProps) {
         })}
         <WorkingIndicator workingBots={workingBots} />
       </div>
-      {!chat.archived && <QuoteSelection chatId={chatId} />}
+      {!chat.archived && !observing && <QuoteSelection chatId={chatId} />}
       {!atBottom && (
         <button
           type="button"

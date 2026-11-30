@@ -35,6 +35,33 @@ test("workspace with room, sidebar, history, presence, transcript and composer",
   await capture(page, "workspace-room-compact", page);
 });
 
+test("bot conversations show authors and pending reviews without participant controls", async ({
+  page,
+  openScene,
+}) => {
+  await openScene("workspace-observer");
+  const row = page.getByRole("option", { name: /Scout ↔ Forge/ });
+  await row.click();
+  await expect(page.getByText("봇 간 대화 · 읽기 전용")).toBeVisible();
+  await expect(page.getByText("Scout 봇의 검토를 기다리는 중입니다")).toBeVisible();
+  await expect(page.getByText("테스트를 실행할까요?")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "메시지 입력창" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Yes", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "예약 작업" })).toHaveCount(0);
+  await page.mouse.move(0, 0);
+  await capture(page, "workspace-observer", page);
+  await page.getByText("변경한 테스트를 실행해 주세요.", { exact: true }).hover();
+  await expect(page.getByRole("button", { name: "반응 추가" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "에이전트 메시지에 답장" })).toHaveCount(0);
+  const more = page.getByRole("button", { name: "메시지 옵션 더 보기" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "스레드 보기" }).click();
+  await expect(page.getByRole("dialog")).toContainText("테스트를 실행할까요?");
+  await page.keyboard.press("Escape");
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /삭제|프로필 편집/ })).toHaveCount(0);
+});
+
 test("sidebar row menu and delete confirmation", async ({ page, openScene }) => {
   await openScene("workspace");
   await page.getByRole("option", { name: /^Forge/ }).click({ button: "right" });

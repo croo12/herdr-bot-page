@@ -16,7 +16,10 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
-export function createFakeAppApi(): AppApiTransport {
+export function createFakeAppApi(
+  initialChats: readonly ChatSummary[] = DEMO_CHATS,
+  initialTranscripts: Readonly<Record<string, readonly TranscriptEntry[]>> = DEMO_TRANSCRIPTS,
+): AppApiTransport {
   const jobs = new Map<string, Automation>();
   const runs = new Map<
     string,
@@ -39,9 +42,9 @@ export function createFakeAppApi(): AppApiTransport {
     ]);
   }
   const bookmarks = new Map<string, { chatId: string; entryId: string; preview: string }>();
-  const chats = new Map<string, ChatSummary>(DEMO_CHATS.map((chat) => [chat.id, clone(chat)]));
+  const chats = new Map<string, ChatSummary>(initialChats.map((chat) => [chat.id, clone(chat)]));
   const transcripts = new Map<string, TranscriptEntry[]>(
-    Object.entries(DEMO_TRANSCRIPTS).map(([id, entries]) => [id, clone([...entries])]),
+    Object.entries(initialTranscripts).map(([id, entries]) => [id, clone([...entries])]),
   );
   let settings: AppSettings = {
     defaultWorkingFolder: null,

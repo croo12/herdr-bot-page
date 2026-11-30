@@ -1,5 +1,5 @@
 import { useActiveChat } from "../../model/useActiveChat.tsx";
-import { useChat } from "../../model/useChat.tsx";
+import { isBotConversation, useChat } from "../../model/useChat.tsx";
 import { useShortcut } from "#shared/lib/shortcuts/ShortcutsProvider.tsx";
 import { useDialogs } from "./useDialogs.tsx";
 
@@ -18,7 +18,7 @@ export function DialogsSlot() {
   useShortcut("dialogs.new", "mod+n", () => dialogs.openNewChatMenu());
   useShortcut("dialogs.settings", "mod+,", () => dialogs.openSettings());
   useShortcut("dialogs.info", "mod+i", () => {
-    if (activeChat == null) return;
+    if (activeChat == null || isBotConversation(activeChat)) return;
     if (activeChat.kind === "bot") dialogs.openBotInfo(activeChat.id);
     else if (activeChat.kind === "direct") {
       if (!activeChat.archived && activeChat.memberIds[0])

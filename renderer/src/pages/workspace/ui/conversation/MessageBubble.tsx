@@ -7,6 +7,7 @@ import {
   MessageHeader,
 } from "#shared/ui/shadcn/message.tsx";
 import { useChats } from "../../model/useChats.tsx";
+import { isBotConversation } from "../../model/useChat.tsx";
 import { resolvePersonaColor, personaColorVar } from "#shared/ui/avatar-colors.tsx";
 import { formatClockTime } from "#shared/lib/time/format-time.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
@@ -55,6 +56,7 @@ export function MessageBubble({
   const [hovered, setHovered] = useState(false);
   const [tracking, setTracking] = useState(false);
 
+  const observing = isBotConversation(chat);
   const mine = isUserMessage(entry);
   const author = getAuthor(entry);
   const rawText = getRawText(entry) ?? "";
@@ -122,7 +124,7 @@ export function MessageBubble({
             {entry.permissionDecision && (
               <strong>{t(`conversation.decision.${entry.permissionDecision}`)}</strong>
             )}
-            <div data-quote-chat={mine ? undefined : chat.id}>
+            <div data-quote-chat={mine || observing ? undefined : chat.id}>
               <MarkdownView text={text} richText={richText} members={members} />
             </div>
             <Attachments paths={attachmentPaths} />
@@ -135,6 +137,7 @@ export function MessageBubble({
             previewText={text}
             isMine={mine}
             hovered={hovered}
+            readOnly={observing}
             onTrack={
               mine && chat.kind === "room" && !entry.task && text.trim()
                 ? () => setTracking(true)
@@ -149,7 +152,7 @@ export function MessageBubble({
           </time>
         </Bubble>
 
-        {(tracking || entry.task) && (
+        {!observing && (tracking || entry.task) && (
           <MessageTaskPanel
             chatId={chat.id}
             entry={entry}
@@ -162,6 +165,7 @@ export function MessageBubble({
           chatId={chat.id}
           entryId={entry.id}
           reactions={reactions}
+          readOnly={observing}
           align={mine ? "end" : "start"}
         />
       </MessageContent>

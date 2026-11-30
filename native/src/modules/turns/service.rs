@@ -58,12 +58,15 @@ pub(crate) fn run_chat_turn(
     let reply_instruction = context.message_id.as_deref().filter(|_| room.is_room()).map_or_else(String::new, |id| {
         format!("In this room, ask a teammate by mentioning @<bot-id>. To answer this message in its thread, use say --reply-to {id} {target} \"your reply\". A reply to another bot is delivered to its inbox.")
     });
+    let requester_instruction = context.requester.as_deref().map_or_else(String::new, |requester| {
+        format!("Your requester is teammate {requester}. The app sends your terminal approval requests to {requester} for review.")
+    });
     let prompt = format!(
         "You are {name} (bot ID {bot_id}) in herdr-bot chat {target}. Role: {instruction}. Members: {members:?}.\n\
         Use the native CLI at {cli} from this pane. Run it with arguments: say {target} \"your reply\" (or pass {target} if finished). \
         Call the CLI to post; terminal output is private. In PowerShell invoke a quoted path with &. \
         Use inbox to check for messages addressed to you across chats. To ask a teammate, use message <bot-or-room-id> \"your question\". The reply comes back to you.\n\
-        {reply_instruction}\n{return_instruction}\nCurrent request:\n{seed}\nRecent conversation:\n{history}",
+        {reply_instruction}\n{requester_instruction}\n{return_instruction}\nCurrent request:\n{seed}\nRecent conversation:\n{history}",
         name = profile.name,
         bot_id = profile.id.as_str(),
         instruction = profile.instruction,

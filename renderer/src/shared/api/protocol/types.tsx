@@ -121,6 +121,7 @@ export interface MessageTask {
 export interface TranscriptEntry {
   readonly task?: MessageTask;
   readonly promptTargetId?: string;
+  readonly requestedReviewer?: string;
   readonly permissionDecision?: "approve" | "deny" | "human" | "answer";
   readonly permissionReview?: {
     readonly reviewerId: string;

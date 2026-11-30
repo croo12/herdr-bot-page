@@ -36,10 +36,20 @@ pub(crate) fn run_chat(
             return Ok(());
         }
         let pane = live.required_pane()?.to_owned();
-        if let Some(delivery) = &job.delivery {
-            if !store.tx(|repos, _| repos.inbox.start(delivery))? {
-                return Ok(());
+        let started = store.tx(|repos, _| {
+            if let Some(delivery) = &job.delivery {
+                if !repos.inbox.start(delivery)? {
+                    return Ok(false);
+                }
             }
+            // Herdr can keep running this request after the engine loses its wait response.
+            repos
+                .prompts
+                .record_peer_turn(&bot, &pane, &job.context, target)?;
+            Ok(true)
+        })?;
+        if !started {
+            return Ok(());
         }
         let mut turn = Turn::new(target, &job.seed, job.depth, job.context.clone());
         turn.delivery = job.delivery.clone();
@@ -58,6 +68,7 @@ pub(crate) fn run_chat(
     let _roster = sessions.roster.lock().unwrap();
     let turn = sessions.active.lock().unwrap().remove(&bot);
     result?;
+    store.tx(|repos, _| repos.prompts.clear_peer_turn(&bot))?;
     if let Some(turn) = turn {
         if !turn.passed && turn.spoken == 0 {
             store.notice(target, &format!("{bot} finished without posting a reply."));

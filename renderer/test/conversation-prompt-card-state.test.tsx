@@ -60,6 +60,16 @@ test("inert when the bot has no live pendingPrompt at all", () => {
   assert.equal(view.mode, "inert");
 });
 
+test("only the requesting bot can answer an addressed prompt, even if the live signature matches", () => {
+  const live = prompt("same");
+  const addressed = promptEntry("pending", "same", { requestedReviewer: "scout" });
+  assert.equal(derivePromptCardView(addressed, live).mode, "observed");
+  assert.equal(derivePromptCardView(addressed, null).mode, "observed");
+  const unaddressed = promptEntry("pending", "same");
+  assert.equal(derivePromptCardView(unaddressed, live, true).mode, "observed");
+  assert.equal(derivePromptCardView(unaddressed, live).mode, "live");
+});
+
 test("a repeated terminal question leaves the earlier answered card closed", () => {
   const entry = promptEntry("answered", "same", {
     answer: { kind: "option", key: "A", label: "Yes" },

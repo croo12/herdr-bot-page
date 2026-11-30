@@ -1,14 +1,22 @@
 use crate::{
-    domain::{bot::BotId, message::Message, participant::Participant, MessageSource},
+    domain::{
+        bot::BotId, channel::ChannelScope, message::Message, participant::Participant,
+        MessageSource,
+    },
     storage::{ChatSnapshot, EntrySnapshot, MessageMetadata, Repositories, Store},
 };
 use anyhow::{bail, ensure, Result};
 use serde::Serialize;
 
-fn readable_chat(repos: &Repositories, id: &str, pane: Option<&str>) -> Result<ChatSnapshot> {
+fn readable_chat(
+    repos: &Repositories,
+    id: &str,
+    scope: ChannelScope,
+    pane: Option<&str>,
+) -> Result<ChatSnapshot> {
     let chat = repos.chats.snapshot(id)?;
+    let pane = pane.filter(|pane| !pane.is_empty());
     let caller = pane
-        .filter(|pane| !pane.is_empty())
         .map(|pane| repos.bots.pane_owner(pane))
         .transpose()?
         .flatten();
@@ -21,8 +29,14 @@ fn readable_chat(repos: &Repositories, id: &str, pane: Option<&str>) -> Result<C
     } else {
         chat
     };
-    let viewer = caller.map_or(Participant::User, Participant::Bot);
-    ensure!(chat.visible_to(&viewer), "invalid_args: not a participant");
+    let can_read = match caller {
+        Some(bot) => chat.visible_to(&Participant::Bot(bot)),
+        None => {
+            (scope == ChannelScope::Workspace && pane.is_none())
+                || chat.visible_to(&Participant::User)
+        }
+    };
+    ensure!(can_read, "invalid_args: not a participant");
     Ok(chat)
 }
 #[derive(Serialize)]
@@ -34,13 +48,14 @@ pub(crate) struct TranscriptPage {
 }
 pub(crate) fn transcript_page(
     store: &Store,
+    scope: ChannelScope,
     chat_id: &str,
     pane: Option<&str>,
     before: i64,
     limit: i64,
 ) -> Result<TranscriptPage> {
     store.tx(|repos, _| {
-        let chat = readable_chat(repos, chat_id, pane)?;
+        let chat = readable_chat(repos, chat_id, scope, pane)?;
         let limit = limit.clamp(1, 1000);
         let mut entries = repos
             .transcript
@@ -59,12 +74,13 @@ pub(crate) fn transcript_page(
 }
 pub(crate) fn transcript_thread(
     store: &Store,
+    scope: ChannelScope,
     chat_id: &str,
     pane: Option<&str>,
     root: &str,
 ) -> Result<Vec<EntrySnapshot>> {
     store.tx(|repos, _| {
-        let chat = readable_chat(repos, chat_id, pane)?;
+        let chat = readable_chat(repos, chat_id, scope, pane)?;
         repos.transcript.thread_entries(chat.id()?, root)
     })
 }
@@ -76,7 +92,7 @@ pub(crate) fn react(
     emoji: &str,
 ) -> Result<EntrySnapshot> {
     store.tx(|repos, events| {
-        let chat = readable_chat(repos, chat_id, pane)?;
+        let chat = readable_chat(repos, chat_id, ChannelScope::UserChannels, pane)?;
         let id = chat.id()?;
         let mut entry = repos.transcript.entry(id, entry_id)?;
         entry.toggle_reaction(emoji);
@@ -97,6 +113,7 @@ pub(crate) struct MessageHit {
 }
 pub(crate) fn search_messages(
     store: &Store,
+    scope: ChannelScope,
     query: &str,
     chat_id: Option<&str>,
 ) -> Result<Vec<MessageHit>> {
@@ -111,11 +128,8 @@ pub(crate) fn search_messages(
     store.tx(|repos, _| {
         repos
             .transcript
-            .visit_chat_messages(chat_id, |chat, entry| {
+            .visit_chat_messages(scope, chat_id, |chat, entry| {
                 let text = entry.content();
-                if !chat.visible_to(&Participant::User) {
-                    return Ok(true);
-                }
                 if let Some(found) = pattern.find(text) {
                     let start = text[..found.start()]
                         .char_indices()

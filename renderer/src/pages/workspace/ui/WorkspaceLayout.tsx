@@ -1,5 +1,5 @@
 import { useActiveChat } from "../model/useActiveChat.tsx";
-import { useChat } from "../model/useChat.tsx";
+import { isBotConversation, useChat } from "../model/useChat.tsx";
 import { BotInfoPanel } from "./dialogs/BotInfoPanel.tsx";
 import { WorkspaceComposer } from "./WorkspaceComposer.tsx";
 import { HeaderSlot } from "./conversation/HeaderSlot.tsx";
@@ -19,7 +19,9 @@ export function WorkspaceLayout() {
   const { activeChatId } = useActiveChat();
   const activeChat = useChat(activeChatId);
   const directBotId =
-    activeChat?.kind === "direct" && !activeChat.archived ? activeChat.memberIds[0] : undefined;
+    activeChat?.kind === "direct" && !isBotConversation(activeChat) && !activeChat.archived
+      ? activeChat.memberIds[0]
+      : undefined;
   const { t } = useT();
   const mainOverride = useMainColumnOverride();
 
@@ -70,7 +72,7 @@ export function WorkspaceLayout() {
                 {directBotId && <BotOnboardingBanner key={directBotId} botId={directBotId} />}
                 <HeaderSlot chatId={activeChat.id} />
                 <TranscriptSlot chatId={activeChat.id} />
-                <WorkspaceComposer chatId={activeChat.id} />
+                {!isBotConversation(activeChat) && <WorkspaceComposer chatId={activeChat.id} />}
               </>
             )}
           </div>

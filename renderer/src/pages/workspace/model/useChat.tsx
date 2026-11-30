@@ -4,6 +4,10 @@ import type { ChatSummary } from "#shared/api/index.tsx";
 import { useStoreContext } from "./store/StoreProvider.tsx";
 import { chatsQuery } from "./store/queries.tsx";
 
+export function isBotConversation(chat: ChatSummary | null): boolean {
+  return chat?.kind === "direct" && chat.includesUser === false;
+}
+
 export function useChat(chatId: string | null): ChatSummary | null {
   const { client } = useStoreContext();
   return (

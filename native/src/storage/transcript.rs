@@ -1,4 +1,5 @@
 use super::{ChatSnapshot, EntrySnapshot};
+use crate::domain::channel::ChannelScope;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
@@ -111,15 +112,17 @@ impl<'db> Transcript<'db> {
     // Stream newest first so the caller can stop after the requested number of matches.
     pub(crate) fn visit_chat_messages(
         &self,
+        scope: ChannelScope,
         chat_id: Option<&str>,
         mut visit: impl FnMut(ChatSnapshot, EntrySnapshot) -> Result<bool>,
     ) -> Result<()> {
         let mut statement = self.db.prepare(
-            "SELECT c.data,e.data FROM entries e JOIN user_channels c ON c.id=e.chat
+            "SELECT c.data,e.data FROM entries e JOIN workspace_channels c ON c.id=e.chat
              WHERE (?1 IS NULL OR e.chat=?1) AND json_extract(e.data,'$.kind') IN ('message','send-message')
+               AND (?2 OR c.data->>'$.kind' IS NOT 'direct' OR c.data->>'$.includesUser'=1)
              ORDER BY json_extract(e.data,'$.timestampMs') DESC",
         )?;
-        let mut rows = statement.query([chat_id])?;
+        let mut rows = statement.query(params![chat_id, scope == ChannelScope::Workspace])?;
         while let Some(row) = rows.next()? {
             if !visit(ChatSnapshot(row.get(0)?), EntrySnapshot(row.get(1)?))? {
                 break;

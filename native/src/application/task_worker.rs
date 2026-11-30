@@ -157,6 +157,7 @@ fn prepare(
             save_task(repos, events, room, &mut current, current_task)?;
             (attempt, Some(prompt))
         };
+        repos.prompts.clear_peer_turn(bot)?;
         Ok(Some(Step {
             bot: bot.into(),
             pane,

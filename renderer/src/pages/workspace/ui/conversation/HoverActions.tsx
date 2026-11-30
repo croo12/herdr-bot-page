@@ -58,6 +58,7 @@ export interface HoverActionsProps {
    * moves onto the popover itself. */
   readonly hovered: boolean;
   readonly threadRootId: string;
+  readonly readOnly?: boolean;
   readonly onTrack?: () => void;
 }
 
@@ -73,6 +74,7 @@ export function HoverActions({
   hovered,
   threadRootId,
   onTrack,
+  readOnly,
 }: HoverActionsProps) {
   const toast = useToast();
   const { client } = useStoreContext();
@@ -102,22 +104,26 @@ export function HoverActions({
     <div
       className={`${styles["hb-hover-actions"]} ${visible ? styles["hb-hover-actions--visible"] : ""}`}
     >
-      <span className={styles["hb-hover-actions-anchor"]}>
-        <IconButton
-          size="sm"
-          aria-label={t("conversation.addReaction")}
-          onClick={(event) => setOpenPopover({ kind: "react", anchor: event.currentTarget })}
-        >
-          <SmilePlus size={15} />
-        </IconButton>
-      </span>
-      <IconButton
-        size="sm"
-        aria-label={t(isMine ? "conversation.replyToYou" : "conversation.replyToAgent")}
-        onClick={reply}
-      >
-        <Reply size={15} />
-      </IconButton>
+      {!readOnly && (
+        <>
+          <span className={styles["hb-hover-actions-anchor"]}>
+            <IconButton
+              size="sm"
+              aria-label={t("conversation.addReaction")}
+              onClick={(event) => setOpenPopover({ kind: "react", anchor: event.currentTarget })}
+            >
+              <SmilePlus size={15} />
+            </IconButton>
+          </span>
+          <IconButton
+            size="sm"
+            aria-label={t(isMine ? "conversation.replyToYou" : "conversation.replyToAgent")}
+            onClick={reply}
+          >
+            <Reply size={15} />
+          </IconButton>
+        </>
+      )}
       <span className={styles["hb-hover-actions-anchor"]}>
         <IconButton
           size="sm"
@@ -150,7 +156,9 @@ export function HoverActions({
           anchor={{ kind: "element", element: openPopover.anchor, placement: "bottom-end" }}
           aria-label={t("conversation.moreActions")}
         >
-          <BookmarkItem chatId={chatId} entryId={entryId} close={() => setOpenPopover(null)} />
+          {!readOnly && (
+            <BookmarkItem chatId={chatId} entryId={entryId} close={() => setOpenPopover(null)} />
+          )}
           {onTrack && (
             <MenuItem
               onSelect={() => {

@@ -381,8 +381,9 @@ fn each_bot_discovers_its_own_direct_messages_after_a_host_restart() {
         ),
         sent
     );
+    // The general send command must also retain the registered pane's identity.
     let pair = call(
-        "cli.dm",
+        "message.send",
         json!({"paneId":"w1:p2","chatId":"tester","text":"from the peer"}),
     );
     assert_ne!(pair["chatId"], dm["id"]);

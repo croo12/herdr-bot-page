@@ -1,5 +1,4 @@
 use super::{EntrySnapshot, Events, Repositories, Store, StoreChange};
-use crate::domain::participant::Participant;
 use crate::domain::{id, now};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -46,12 +45,10 @@ impl Repositories<'_> {
         entry["timestampMs"] = timestamp.into();
         self.transcript.insert(chat_id, seq, &entry)?;
         record_latest_entry(&mut chat, &entry);
-        if super::channel_members::visible_to(&chat, &Participant::User) {
-            events.pending.push(StoreChange::EntryAppended {
-                chat_id: chat_id.to_owned(),
-                entry: EntrySnapshot(entry.clone()),
-            });
-        }
+        events.pending.push(StoreChange::EntryAppended {
+            chat_id: chat_id.to_owned(),
+            entry: EntrySnapshot(entry.clone()),
+        });
         self.chats.save_changed(&chat, events)?;
         Ok(entry)
     }
@@ -62,12 +59,10 @@ impl Repositories<'_> {
         events: &mut Events,
     ) -> Result<()> {
         self.transcript.update(chat_id, entry)?;
-        if self.chats.snapshot(chat_id)?.visible_to(&Participant::User) {
-            events.pending.push(StoreChange::EntryUpdated {
-                chat_id: chat_id.to_owned(),
-                entry: EntrySnapshot(entry.clone()),
-            });
-        }
+        events.pending.push(StoreChange::EntryUpdated {
+            chat_id: chat_id.to_owned(),
+            entry: EntrySnapshot(entry.clone()),
+        });
         Ok(())
     }
 }

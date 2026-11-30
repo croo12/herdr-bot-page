@@ -1,5 +1,12 @@
 use super::participant::Participant;
 
+/// The desktop owner can observe all channels without joining a bot conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChannelScope {
+    UserChannels,
+    Workspace,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ChannelId(String);
 

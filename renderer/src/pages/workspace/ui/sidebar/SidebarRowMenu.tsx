@@ -5,6 +5,7 @@ import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import { ContextMenu, MenuItem, useToast } from "#shared/ui/index.tsx";
 import type { ContextMenuState } from "#shared/ui/index.tsx";
 import { useDialogs } from "../dialogs/useDialogs.tsx";
+import { isBotConversation } from "../../model/useChat.tsx";
 
 export interface SidebarRowMenuProps {
   readonly chat: ChatSummary;
@@ -86,7 +87,7 @@ export function SidebarRowMenu({
           )}
         </MenuItem>
       )}
-      {!chat.archived && (
+      {!chat.archived && !isBotConversation(chat) && (
         <MenuItem icon={<Pencil size={16} />} onSelect={openEditProfile}>
           {t("sidebar.contextMenu.editProfile")}
         </MenuItem>
@@ -102,9 +103,11 @@ export function SidebarRowMenu({
           {t("sidebar.contextMenu.openInHerdr")}
         </MenuItem>
       )}
-      <MenuItem icon={<Trash2 size={16} />} danger onSelect={openDelete}>
-        {t("sidebar.contextMenu.delete")}
-      </MenuItem>
+      {!isBotConversation(chat) && (
+        <MenuItem icon={<Trash2 size={16} />} danger onSelect={openDelete}>
+          {t("sidebar.contextMenu.delete")}
+        </MenuItem>
+      )}
     </ContextMenu>
   );
 }

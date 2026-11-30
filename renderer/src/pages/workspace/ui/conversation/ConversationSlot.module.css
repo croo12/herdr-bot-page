@@ -17,10 +17,13 @@
   gap: var(--hb-space-3);
   height: 100%;
   border-radius: var(--hb-radius-sm);
+}
+
+button.hb-conversation-header {
   cursor: pointer;
 }
 
-.hb-conversation-header:hover {
+button.hb-conversation-header:hover {
   background: var(--hb-overlay-neutral-hover);
 }
 

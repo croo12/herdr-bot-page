@@ -1,3 +1,4 @@
+use crate::domain::channel::ChannelScope;
 use crate::domain::participant::Participant;
 use crate::storage::{ChatSnapshot, Store};
 use anyhow::{ensure, Result};
@@ -10,12 +11,16 @@ pub(crate) enum ChatEdit {
     Unread(bool),
 }
 
-pub(crate) fn find_chats(store: &Store, query: &str) -> Result<Vec<ChatSnapshot>> {
+pub(crate) fn find_chats(
+    store: &Store,
+    scope: ChannelScope,
+    query: &str,
+) -> Result<Vec<ChatSnapshot>> {
     let query = query.to_lowercase();
     store.tx(|repos, _| {
         Ok(repos
             .chats
-            .visible_snapshots()?
+            .visible_snapshots(scope)?
             .into_iter()
             .filter(|chat| {
                 [chat.name(), chat.description()]
@@ -26,11 +31,16 @@ pub(crate) fn find_chats(store: &Store, query: &str) -> Result<Vec<ChatSnapshot>
     })
 }
 
-pub(crate) fn edit_chat(store: &Store, id: &str, edit: ChatEdit) -> Result<ChatSnapshot> {
+pub(crate) fn edit_chat(
+    store: &Store,
+    scope: ChannelScope,
+    id: &str,
+    edit: ChatEdit,
+) -> Result<ChatSnapshot> {
     store.tx(|repos, events| {
         let mut chat = repos.chats.snapshot(id)?;
         ensure!(
-            chat.visible_to(&Participant::User),
+            scope == ChannelScope::Workspace || chat.visible_to(&Participant::User),
             "invalid_args: not a participant"
         );
         match edit {

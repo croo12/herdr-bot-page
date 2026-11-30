@@ -7,7 +7,7 @@ mod profile;
 mod relaunch_bot;
 use crate::modules::{bots, chats, prompts, rooms, settings, tasks, transcript, turns};
 use crate::{
-    domain::{bot::BotId, need, string_field, ChatJob},
+    domain::{bot::BotId, channel::ChannelScope, need, string_field, ChatJob},
     infrastructure::{herdr, paths, request_log::RequestLog, AgentSessions},
     modules::{chats::ChatEdit, turns::AgentAction},
     storage::Store,
@@ -120,6 +120,10 @@ impl Controller<'_> {
     }
 
     fn dispatch(&self, source: Source, method: &str, params: Value) -> Result<Value> {
+        let channel_scope = match source {
+            Source::Desktop => ChannelScope::Workspace,
+            Source::Ipc => ChannelScope::UserChannels,
+        };
         if matches!(source, Source::Ipc)
             && matches!(
                 method,
@@ -236,6 +240,7 @@ impl Controller<'_> {
             }),
             "chat.list" | "chat.search" => Ok(json!(chats::find_chats(
                 self.store,
+                channel_scope,
                 string_field(&params, "query")
             )?)),
             "chat.updateProfile" => Ok(json!(profile::update_chat(
@@ -259,7 +264,7 @@ impl Controller<'_> {
                     ),
                     _ => ChatEdit::Unread(boolean("isUnread")?),
                 };
-                let chat = chats::edit_chat(self.store, need(&params, "chatId")?, edit)?;
+                let chat = chats::edit_chat(self.store, channel_scope, need(&params, "chatId")?, edit)?;
                 if matches!(edit, ChatEdit::Read(_)) {
                     Ok(json!({"lastReadSeq":chat.last_read()}))
                 } else {
@@ -279,6 +284,7 @@ impl Controller<'_> {
             "transcript.page" => {
                 let page = transcript::transcript_page(
                     self.store,
+                    channel_scope,
                     need(&params, "chatId")?,
                     params["paneId"].as_str(),
                     params["beforeSeq"].as_i64().unwrap_or(i64::MAX),
@@ -289,6 +295,7 @@ impl Controller<'_> {
             "transcript.thread" => {
                 let entries = transcript::transcript_thread(
                     self.store,
+                    channel_scope,
                     need(&params, "chatId")?,
                     params["paneId"].as_str(),
                     need(&params, "rootId")?,
@@ -297,6 +304,7 @@ impl Controller<'_> {
             }
             "message.search" => Ok(json!(transcript::search_messages(
                 self.store,
+                channel_scope,
                 string_field(&params, "query"), params["chatId"].as_str()
             )?)),
             "message.react" => {
@@ -379,8 +387,21 @@ impl Controller<'_> {
                 Ok(serde_json::to_value(tasks::report(self.store, &report)?)?)
             }
             "message.send" => {
+                let chat_id = need(&params, "chatId")?;
+                if let Some(pane) = params["paneId"].as_str().filter(|id| !id.is_empty()) {
+                    let bot_sender = self.store.tx(|repos, _| {
+                        Ok(repos.bots.pane_owner(pane)?.is_some())
+                    })?;
+                    if bot_sender {
+                        anyhow::ensure!(
+                            self.store.tx(|repos, _| Ok(repos.chats.snapshot(chat_id)?.is_bot()))?,
+                            "invalid_args: from a bot pane, use say to reply or message to ask in another chat"
+                        );
+                        return self.agent_action(AgentAction::Direct, &params);
+                    }
+                }
                 let message = transcript::SendMessage {
-                    chat_id: need(&params, "chatId")?,
+                    chat_id,
                     text: string_field(&params, "text"),
                     paths: crate::domain::strings(&params["attachmentPaths"]),
                     nonce: params["clientNonce"].as_str(),

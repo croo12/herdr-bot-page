@@ -2,6 +2,7 @@ import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "../../src/app/App.tsx";
 import { createFakeBridge } from "../../src/app/dev/fake-bridge.tsx";
+import { observerApi } from "./observer-fixture.tsx";
 import { BridgeProvider } from "#shared/api/desktop/BridgeContext.tsx";
 import { TranslationProvider } from "#shared/i18n/TranslationProvider.tsx";
 import { ShortcutsProvider } from "#shared/lib/shortcuts/ShortcutsProvider.tsx";
@@ -41,6 +42,8 @@ const Scene = scenes[name];
 document.documentElement.dataset.theme = bridge.theme.initial.resolved;
 const root = createRoot(document.getElementById("root")!);
 if (name === "workspace") root.render(<App bridge={visualBridge} />);
+else if (name === "workspace-observer")
+  root.render(<App bridge={{ ...visualBridge, api: observerApi() }} />);
 else if (!Scene) throw new Error("Unknown visual scene: " + name);
 else
   root.render(

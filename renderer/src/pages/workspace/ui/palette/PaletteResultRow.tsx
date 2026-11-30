@@ -1,7 +1,7 @@
 import { Plus, Settings, SunMoon, Users } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
-import { useChatMembers } from "../../model/useChat.tsx";
+import { isBotConversation, useChatMembers } from "../../model/useChat.tsx";
 import { resolvePersonaColor } from "#shared/ui/avatar-colors.tsx";
 import type { ChatSummary, MessageSearchHit } from "#shared/api/index.tsx";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
@@ -85,8 +85,7 @@ export function PaletteResultRow({
   }
 
   const { hit, chat } = result;
-  const isRoom = chat?.kind === "room";
-  const subtitle = messageHitSubtitle(hit, isRoom);
+  const subtitle = messageHitSubtitle(hit, chat?.kind === "room" || isBotConversation(chat));
   const time = formatRelativeTime(hit.timestampMs, nowMs, locale);
   const subtitleText =
     subtitle.kind === "room"
@@ -126,7 +125,7 @@ export function PaletteResultRow({
 
 function ChatAvatar({ chat }: { readonly chat: ChatSummary }) {
   const members = useChatMembers(chat);
-  if (chat.kind === "room")
+  if (chat.kind === "room" || isBotConversation(chat))
     return (
       <Avatar
         kind="room"
@@ -149,6 +148,8 @@ function ChatAvatar({ chat }: { readonly chat: ChatSummary }) {
 
 function ChatSubtitle({ chat }: { readonly chat: ChatSummary }) {
   const members = useChatMembers(chat);
+  const { t } = useT();
+  if (isBotConversation(chat)) return <>{t("conversation.observer")}</>;
   if (chat.kind === "room") return <>{members.map((m) => m.name).join(", ")}</>;
   return <>{chat.description}</>;
 }

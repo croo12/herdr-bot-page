@@ -3,6 +3,7 @@ import { Check, X } from "lucide-react";
 import { useT } from "#shared/i18n/TranslationProvider.tsx";
 import { Badge, Button, IconButton, TextField } from "#shared/ui/index.tsx";
 import { isAppApiError } from "#shared/api/index.tsx";
+import { getAuthor } from "#shared/api/transcript/entry-shapes.tsx";
 import type {
   AppApiClient,
   ChatSummary,
@@ -25,6 +26,8 @@ export interface PromptCardProps {
    * `pendingPrompt` of its own). `null` if that bot can no longer be found (e.g. deleted). */
   readonly botChat: ChatSummary | null;
   readonly showAuthor?: boolean;
+  readonly readOnly?: boolean;
+  readonly reviewerName?: string;
 }
 
 /**
@@ -32,9 +35,16 @@ export interface PromptCardProps {
  * safe to answer inline (vs. the "Answered in the terminal" inert fallback) depends on comparing its
  * `signature` against the bot's *live* `botChat.bot.pendingPrompt` -- see prompt-card-state.tsx.
  */
-export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardProps) {
+export function PromptCard({
+  client,
+  entry,
+  botChat,
+  showAuthor,
+  readOnly,
+  reviewerName,
+}: PromptCardProps) {
   const { t } = useT();
-  const view = derivePromptCardView(entry, botChat?.bot?.pendingPrompt ?? null);
+  const view = derivePromptCardView(entry, botChat?.bot?.pendingPrompt ?? null, readOnly);
   const [checked, setChecked] = useState<Record<string, boolean>>(() =>
     view.prompt != null ? seedCheckedOptions(view.prompt) : {},
   );
@@ -51,7 +61,7 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
     action: "option" | "text" | "next" | "cancel",
     extra: { readonly key?: string; readonly text?: string } = {},
   ) {
-    if (botId == null || submitting) return;
+    if (botId == null || view.mode !== "live" || submitting) return;
     setSubmitting(true);
     setErrorMessage("");
     try {
@@ -109,7 +119,7 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
         <div className={styles["hb-prompt-title"]}>
           {entry.permissionReview?.decision === "human" && entry.promptTargetId
             ? entry.permissionReview.name
-            : botChat?.name}
+            : (botChat?.name ?? getAuthor(entry)?.name)}
         </div>
       )}
       {prompt.title != null && <div className={styles["hb-prompt-title"]}>{prompt.title}</div>}
@@ -129,13 +139,28 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
         <p className={styles["hb-prompt-description"]}>{entry.permissionReview.reason}</p>
       )}
       {entry.permissionReview &&
-        (view.mode === "live" || entry.permissionReview.decision !== "pending") && (
+        (view.mode === "observed" ||
+          view.mode === "live" ||
+          entry.permissionReview.decision !== "pending") && (
           <div className={styles["hb-prompt-description"]}>
             {t(`conversation.review.${entry.permissionReview.decision}`, {
               name: entry.permissionReview.name,
             })}
           </div>
         )}
+      {view.mode === "observed" &&
+        !entry.permissionReview &&
+        entry.status === "pending" &&
+        entry.requestedReviewer && (
+          <p className={styles["hb-prompt-description"]}>
+            {t("conversation.review.waiting", { name: reviewerName ?? entry.requestedReviewer })}
+          </p>
+        )}
+      {view.mode === "observed" && view.answer && view.answer.kind !== "cancelled" && (
+        <p className={styles["hb-prompt-description"]}>
+          {view.answer.kind === "option" ? view.answer.label : view.answer.text}
+        </p>
+      )}
       {interactive && prompt.options.length === 0 && botId && (
         <Button
           variant="secondary"
@@ -157,7 +182,7 @@ export function PromptCard({ client, entry, botChat, showAuthor }: PromptCardPro
         <div className={styles["hb-prompt-inert"]}>{t("conversation.answeredInTerminal")}</div>
       )}
 
-      {view.mode !== "inert" && (
+      {view.mode !== "inert" && view.mode !== "observed" && (
         <div className={styles["hb-prompt-options"]}>
           {prompt.options.map((option, index) => (
             <PromptOptionRow

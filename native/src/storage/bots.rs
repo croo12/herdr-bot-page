@@ -302,6 +302,7 @@ impl super::Repositories<'_> {
             rows.collect::<rusqlite::Result<Vec<String>>>()?
         };
         for owner in owners {
+            self.prompts.clear_peer_turn(&owner)?;
             if let Some((room, mut prompt)) = self.prompts.pending(&owner)? {
                 prompt.resolve_prompt();
                 self.update(&room, &prompt, events)?;
@@ -320,6 +321,7 @@ impl super::Repositories<'_> {
         session: &BotSession,
         events: &mut Events,
     ) -> Result<()> {
+        self.prompts.clear_peer_turn(bot.id.as_str())?;
         let mut profile = self.chats.get(bot.id.as_str())?;
         write_launch_settings(&mut profile["bot"], bot, session);
         self.chats.save_changed(&profile, events)

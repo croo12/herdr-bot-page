@@ -10,11 +10,12 @@ export interface ReactionsProps {
   readonly entryId: string;
   readonly reactions: readonly EntryReaction[];
   readonly align: "start" | "end";
+  readonly readOnly?: boolean;
 }
 
 /** The reaction pill row directly under a message bubble: emoji + count, mine
  * highlighted. Clicking a pill toggles your own reaction for that emoji. */
-export function Reactions({ chatId, entryId, reactions, align }: ReactionsProps) {
+export function Reactions({ chatId, entryId, reactions, align, readOnly }: ReactionsProps) {
   const { client } = useStoreContext();
   const { t } = useT();
   const groups = groupReactions(reactions);
@@ -28,7 +29,7 @@ export function Reactions({ chatId, entryId, reactions, align }: ReactionsProps)
       {groups.map((group) => (
         <Badge
           key={group.emoji}
-          as="button"
+          as={readOnly ? "span" : "button"}
           tone={group.mine ? "accent-mine" : "accent"}
           aria-label={t("conversation.reactedAriaLabel", { emoji: group.emoji })}
           onClick={() => void client.call("message.react", { chatId, entryId, emoji: group.emoji })}
