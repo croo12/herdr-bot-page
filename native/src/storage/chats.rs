@@ -177,7 +177,7 @@ impl<'db> Chats<'db> {
         if chat.is_direct() {
             chat = self.workspace_channel(chat.id()?)?;
         } else if chat.is_bot()
-            && chat.0["bot"]["status"] == "blocked"
+            && !chat.0["bot"]["pendingPrompt"].is_null()
             && chat.0["awaitingUserResponse"].is_null()
         {
             chat.0["bot"]["pendingPrompt"] = Value::Null;

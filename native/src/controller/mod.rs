@@ -462,6 +462,7 @@ impl Controller<'_> {
             "prompt.answer" => {
                 use crate::domain::prompt::{AnswerPrompt, PromptAction};
                 let action = match need(&params, "action")? {
+                    "open" => PromptAction::Open,
                     "option" => PromptAction::Option(need(&params, "key")?),
                     "cancel" => PromptAction::Cancel,
                     "next" => PromptAction::Next,

@@ -58,7 +58,7 @@ export function PromptCard({
   const botId = botChat?.id;
 
   async function answer(
-    action: "option" | "text" | "next" | "cancel",
+    action: "open" | "option" | "text" | "next" | "cancel",
     extra: { readonly key?: string; readonly text?: string } = {},
   ) {
     if (botId == null || view.mode !== "live" || submitting) return;
@@ -104,7 +104,7 @@ export function PromptCard({
 
   return (
     <div className={styles["hb-prompt-card"]}>
-      {interactive && (
+      {interactive && prompt.navigation !== "questionqueue" && (
         <div className={styles["hb-prompt-dismiss"]}>
           <IconButton
             size="sm"
@@ -161,21 +161,29 @@ export function PromptCard({
           {view.answer.kind === "option" ? view.answer.label : view.answer.text}
         </p>
       )}
-      {interactive && prompt.options.length === 0 && botId && (
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={() => {
-            void client
-              .call("bot.focus", { botId })
-              .catch((error: unknown) =>
-                setErrorMessage(error instanceof Error ? error.message : String(error)),
-              );
-          }}
-        >
-          {t("conversation.openInHerdr")}
+      {interactive && prompt.navigation === "questionqueue" && (
+        <Button size="sm" onClick={() => void answer("open")}>
+          {t("conversation.openQuestion")}
         </Button>
       )}
+      {interactive &&
+        prompt.navigation !== "questionqueue" &&
+        prompt.options.length === 0 &&
+        botId && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              void client
+                .call("bot.focus", { botId })
+                .catch((error: unknown) =>
+                  setErrorMessage(error instanceof Error ? error.message : String(error)),
+                );
+            }}
+          >
+            {t("conversation.openInHerdr")}
+          </Button>
+        )}
       {errorMessage && <div role="alert">{errorMessage}</div>}
 
       {view.mode === "inert" && (

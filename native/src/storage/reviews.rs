@@ -134,6 +134,9 @@ impl<'db> Reviews<'db> {
 impl EntrySnapshot {
     pub(crate) fn reviewable_prompt(&self) -> Option<PendingPrompt> {
         let prompt = &self.0["prompt"];
+        if prompt["navigation"] == "questionqueue" {
+            return None;
+        }
         // Older or incomplete records must explicitly identify a single-choice permission.
         if self.requested_reviewer().is_none()
             && (prompt["kind"] != "permission" || prompt["multiSelect"] != false)

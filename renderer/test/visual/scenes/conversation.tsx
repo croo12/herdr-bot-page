@@ -14,7 +14,8 @@ import { DateSeparator } from "../../../src/pages/workspace/ui/conversation/Date
 import { MarkdownView } from "../../../src/pages/workspace/ui/conversation/MarkdownView.tsx";
 import { PresenceStrip } from "../../../src/pages/workspace/ui/conversation/PresenceStrip.tsx";
 import { presenceMembers } from "../../../src/pages/workspace/model/status.tsx";
-import type { PendingPrompt } from "#shared/api/index.tsx";
+import { useState } from "react";
+import { createAppClient, type PendingPrompt } from "#shared/api/index.tsx";
 
 const room = DEMO_CHATS.find((chat) => chat.id === "room-checkout")!;
 const forge = DEMO_CHATS.find((chat) => chat.id === "forge")!;
@@ -86,6 +87,47 @@ function MultiSelectQuestion() {
   );
 }
 
+function BackgroundQuestion() {
+  const [opened, setOpened] = useState(false);
+  const [selected, setSelected] = useState("");
+  const question: PendingPrompt = {
+    kind: "question",
+    title: null,
+    header: null,
+    progress: null,
+    body: [],
+    multiSelect: false,
+    navigation: opened ? "asyncquestion" : "questionqueue",
+    signature: opened ? "platform" : "queued",
+    question: opened ? "Which platform?" : "? 1 question",
+    freeTextKey: null,
+    options: opened
+      ? [{ key: "1", label: "Windows", checked: null, selected: true, detail: null }]
+      : [],
+  };
+  const client = createAppClient({
+    subscribe: () => () => {},
+    async call(method, params) {
+      if (method !== "prompt.answer") throw new Error(method);
+      const action = params as { action: string; signature: string; key?: string };
+      if (action.action === "open" && action.signature === "queued") setOpened(true);
+      if (action.action === "option" && action.signature === "platform")
+        setSelected(action.key ?? "");
+      return { chat: forge };
+    },
+  });
+  return (
+    <>
+      <PromptCard
+        client={client}
+        entry={{ ...prompt, prompt: question }}
+        botChat={{ ...forge, bot: { ...forge.bot!, status: "working", pendingPrompt: question } }}
+      />
+      <output>{selected}</output>
+    </>
+  );
+}
+
 function TaskState({ state }: { state: "running" | "blocked" }) {
   const entry = {
     ...original,
@@ -126,6 +168,7 @@ export const scenes = {
   "answered-approval": () => <Approval answered />,
   reply: Reply,
   question: MultiSelectQuestion,
+  "background-question": BackgroundQuestion,
   "task-running": () => <TaskState state="running" />,
   "task-blocked": () => <TaskState state="blocked" />,
   markdown: () => <MarkdownView text={markdown} members={members} />,

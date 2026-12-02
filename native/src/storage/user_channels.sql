@@ -1,5 +1,5 @@
 CREATE TEMP VIEW user_bot_profiles AS
-SELECT id, CASE WHEN json_extract(data, '$.bot.status') = 'blocked'
+SELECT id, CASE WHEN json_extract(data, '$.bot.pendingPrompt') IS NOT NULL
                  AND json_extract(data, '$.awaitingUserResponse') IS NULL
                 THEN json_set(data, '$.bot.pendingPrompt', NULL)
                 ELSE data END AS data

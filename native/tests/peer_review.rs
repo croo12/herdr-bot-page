@@ -168,7 +168,55 @@ fn only_assigned_peer_can_decide_the_current_request() {
                 .any(|bot| bot["id"] == "worker" && bot["bot"]["status"] == "idle")
         });
     }
+    verify_async_question_while_working(&engine, home);
     verify_delegation_thread(&engine, home);
+}
+
+fn verify_async_question_while_working(engine: &std::sync::Arc<Engine>, home: &Path) {
+    let question = home.join("async-question");
+    fs::write(&question, "closed").unwrap();
+    let locations = || engine.call("prompt.pendingLocations", json!({})).unwrap();
+    let worker = || {
+        engine
+            .call("chat.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|chat| chat["id"] == "worker")
+            .unwrap()
+            .clone()
+    };
+    wait(|| worker()["bot"]["pendingPrompt"]["navigation"] == "questionqueue");
+    assert_eq!(worker()["bot"]["status"], "working");
+    let location = locations()[0].clone();
+    let queued = worker()["bot"]["pendingPrompt"]["signature"].clone();
+    let answer = |action, signature: &serde_json::Value, key| {
+        engine.call(
+            "prompt.answer",
+            json!({"botId":"worker","action":action,"signature":signature,"key":key}),
+        )
+    };
+    assert!(answer("cancel", &queued, "").is_err());
+    assert_eq!(fs::read_to_string(&question).unwrap(), "closed");
+    answer("open", &queued, "").unwrap();
+    wait(|| worker()["bot"]["pendingPrompt"]["question"] == "Which suite?");
+    assert_eq!(locations()[0]["entryId"], location["entryId"]);
+    assert!(answer("option", &queued, "2").is_err());
+    let signature = worker()["bot"]["pendingPrompt"]["signature"].clone();
+    answer("option", &signature, "2").unwrap();
+    assert!(!question.exists());
+    wait(|| locations().as_array().unwrap().is_empty());
+    let page = engine
+        .call("transcript.page", json!({"chatId":location["chatId"]}))
+        .unwrap();
+    let card = page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == location["entryId"])
+        .unwrap();
+    assert_eq!(card["answer"]["label"], "Windows");
 }
 
 fn verify_delegation_thread(engine: &std::sync::Arc<Engine>, home: &Path) {

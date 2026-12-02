@@ -1,5 +1,16 @@
 import { test, capture, expect } from "./visual.tsx";
 
+test("open a background question and submit a choice from the conversation", async ({
+  page,
+  openScene,
+}) => {
+  await openScene("background-question");
+  await page.getByRole("button", { name: "질문 보기" }).click();
+  await expect(page.getByText("Which platform?")).toBeVisible();
+  await page.getByRole("button", { name: /Windows/ }).click();
+  await expect(page.locator("output")).toHaveText("1");
+});
+
 for (const [name, content] of [
   ["empty-chat", "아직 메시지가 없어요"],
   ["approval", "Do you want to proceed?"],

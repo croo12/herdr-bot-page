@@ -9,6 +9,7 @@ pub(crate) struct AnswerPrompt<'a> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum PromptAction<'a> {
+    Open,
     Option(&'a str),
     Cancel,
     Next,
@@ -18,6 +19,7 @@ pub(crate) enum PromptAction<'a> {
 pub(crate) enum PromptAnswer<'a> {
     Option(&'a PromptOption),
     Cancelled,
+    Skipped,
     Text(String),
 }
 
@@ -26,6 +28,7 @@ impl PromptAnswer<'_> {
         match self {
             Self::Option(option) => &option.label,
             Self::Cancelled => "Esc",
+            Self::Skipped => "Skipped",
             Self::Text(text) => text,
         }
     }
@@ -37,7 +40,7 @@ impl PromptAnswer<'_> {
                 let label = option.label.to_ascii_lowercase();
                 matches!(label.as_str(), "no" | "no (esc)") || label.starts_with("no, ")
             }
-            Self::Text(_) => false,
+            Self::Skipped | Self::Text(_) => false,
         }
     }
 }
@@ -95,6 +98,8 @@ pub(crate) enum PromptKind {
 pub(crate) enum Navigation {
     Cursor,
     Text,
+    QuestionQueue,
+    AsyncQuestion,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]

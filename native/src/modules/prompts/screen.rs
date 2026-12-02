@@ -255,6 +255,16 @@ pub(super) fn select_menu_option(
     mut read: impl FnMut() -> Result<PendingPrompt>,
     mut press: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
+    move_menu_cursor(initial, key, &mut read, &mut press)?;
+    press("enter")
+}
+
+pub(super) fn move_menu_cursor(
+    initial: &PendingPrompt,
+    key: &str,
+    mut read: impl FnMut() -> Result<PendingPrompt>,
+    mut press: impl FnMut(&str) -> Result<()>,
+) -> Result<()> {
     let target = initial
         .options
         .iter()
@@ -289,7 +299,7 @@ pub(super) fn select_menu_option(
         }
         position = next;
     }
-    press("enter")
+    Ok(())
 }
 
 #[cfg(test)]

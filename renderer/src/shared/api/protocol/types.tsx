@@ -32,6 +32,7 @@ export interface PendingPromptOption {
 /** A bot's blocked approval/question form, parsed from its terminal so the UI can render + answer it
  * inline (see `prompt.answer`). */
 export interface PendingPrompt {
+  readonly navigation?: "cursor" | "text" | "questionqueue" | "asyncquestion";
   readonly kind: "permission" | "question" | "unknown";
   readonly title: string | null;
   readonly header: string | null;
@@ -399,7 +400,7 @@ export interface AppApiMethods {
     params: {
       readonly botId: string;
       readonly signature: string;
-      readonly action: "option" | "text" | "next" | "cancel";
+      readonly action: "open" | "option" | "text" | "next" | "cancel";
       readonly key?: string;
       readonly text?: string;
     };

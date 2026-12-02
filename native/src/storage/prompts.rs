@@ -165,6 +165,11 @@ impl EntrySnapshot {
             || (self.requested_reviewer().is_none() && self.0["prompt"]["kind"] == "unknown")
     }
 
+    pub(crate) fn opens_as(&self, prompt: &PendingPrompt) -> bool {
+        self.0["prompt"]["navigation"] == "questionqueue"
+            && prompt.navigation == Some(crate::domain::prompt::Navigation::AsyncQuestion)
+    }
+
     pub(crate) fn set_prompt(&mut self, prompt: &PendingPrompt) {
         self.0["prompt"] = json!(prompt);
     }
@@ -199,7 +204,7 @@ impl EntrySnapshot {
             PromptAnswer::Option(option) => {
                 json!({"kind": "option", "key": option.key, "label": option.label})
             }
-            PromptAnswer::Cancelled => json!({"kind": "cancelled"}),
+            PromptAnswer::Cancelled | PromptAnswer::Skipped => json!({"kind": "cancelled"}),
             PromptAnswer::Text(text) => json!({"kind": "text", "text": text}),
         };
         self.0["status"] = "answered".into();
@@ -251,7 +256,13 @@ impl Repositories<'_> {
         referral.0["replyTo"] = json!(destination.message_id);
         referral.set_review(review);
         self.append(&destination.chat_id, referral, events)?;
-        self.update_bot_status(worker, "blocked", Some(prompt), events)
+        let session = self.bots.session(worker)?;
+        self.update_bot_status(
+            worker,
+            session.status.as_deref().unwrap_or("blocked"),
+            Some(prompt),
+            events,
+        )
     }
 
     pub fn append_review_reply(

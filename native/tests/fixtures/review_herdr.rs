@@ -4,7 +4,8 @@ fn main() {
     let args: Vec<_> = env::args().skip(3).collect();
     let home = PathBuf::from(env::var_os("HERDR_BOT_HOME").unwrap());
     let blocked = home.join("blocked");
-    let status = if blocked.exists() { "blocked" } else if home.join("worker-still-running").exists() { "working" } else { "idle" };
+    let question = home.join("async-question");
+    let status = if blocked.exists() { "blocked" } else if question.exists() || home.join("worker-still-running").exists() { "working" } else { "idle" };
     let worker = format!(
         r#"{{"name":"worker","pane_id":"p1","agent":"codex","agent_status":"{status}","cwd":"."}}"#
     );
@@ -17,6 +18,16 @@ fn main() {
         ("agent","read") if home.join("unreadable-screen").exists() => {
             fs::write(home.join("read-failed"), "").unwrap();
             std::process::exit(1);
+        }
+        ("agent","read") if args.iter().any(|arg| arg == "visible") => {
+            if args[2] == "p1" && question.exists() {
+                match fs::read_to_string(question).unwrap().as_str() {
+                    "closed" => println!("? 1 question\n• Waiting for background terminal (4m 01s · esc to interrupt)\n• Queued follow-up inputs\nshift+← to answer\n› Ask Codex to do anything\n← for agents · ? for shortcuts"),
+                    "open" => println!("  Which suite?\n\n  › 1. Library\n    2. Windows\n    3. Other\n\n  enter submit   ctrl+] skip   shift+→ main prompt"),
+                    "moved" => println!("  Which suite?\n\n    1. Library\n  › 2. Windows\n    3. Other\n\n  enter submit   ctrl+] skip   shift+→ main prompt"),
+                    _ => panic!("unexpected question state"),
+                }
+            }
         }
         ("agent","read") if home.join("worker-question").exists() => println!("Question 1/1 (1 unanswered)\nWhich suite?\n  › 1. Library\n    2. All\n  tab to add notes | enter to submit answer\n  ←/→ to navigate questions | esc to interrupt"),
         ("agent","read") => println!("Would you like to run the following command?\n$ cargo test {}\n› 1. Yes, proceed (y)\n  2. Yes, always allow (p)\n  3. No (esc)\nPress enter to confirm or esc to cancel",fs::read_to_string(&blocked).unwrap()),
@@ -97,6 +108,16 @@ fn main() {
         }
         ("agent","send-keys") => {
             assert_eq!(args[2],"p1");
+            if question.exists() {
+                match (fs::read_to_string(&question).unwrap().as_str(), args[3].as_str()) {
+                    ("closed", "shift+left") => fs::write(question, "open").unwrap(),
+                    ("open", "down") => fs::write(question, "moved").unwrap(),
+                    ("moved", "enter") => fs::remove_file(question).unwrap(),
+                    _ => panic!("unexpected key for asynchronous question"),
+                }
+                println!(r#"{{"result":{{}}}}"#);
+                return;
+            }
             fs::write(home.join("key"),&args[3]).unwrap();
             fs::remove_file(blocked).unwrap();
             println!(r#"{{"result":{{}}}}"#);
